@@ -195,6 +195,8 @@ struct Wgc {
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     pool_size: SizeInt32,
+    /// The window was closed (Graphics Capture's `Closed`): the recording ends there.
+    closed: Arc<AtomicBool>,
 }
 
 impl Wgc {
@@ -222,12 +224,21 @@ impl Wgc {
         let (iw, ih) = (size.Width.max(2) as u32, size.Height.max(2) as u32);
         let r = Region::of(source, iw, ih);
         let tex = staging(&device, r.w, r.h)?;
+        let closed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&closed);
+        let _ = item.Closed(&windows::Foundation::TypedEventHandler::new(move |_, _| {
+            flag.store(true, Ordering::SeqCst);
+            Ok(())
+        }));
         session.StartCapture().map_err(|e| format!("capture start: {e}"))?;
-        Ok((Wgc { context, rt, tex, pool, session, pool_size: size }, iw, ih))
+        Ok((Wgc { context, rt, tex, pool, session, pool_size: size, closed }, iw, ih))
     }
 
     /// The newest frame waiting, if any, into `frame`.
     fn take(&mut self, r: Region, frame: &mut [u8], threads: usize) -> Result<bool, String> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(crate::i18n::t("Окно закрылось", "The window was closed").into());
+        }
         let mut newest = None;
         while let Ok(f) = self.pool.TryGetNextFrame() {
             if let Some(old) = newest.replace(f) {

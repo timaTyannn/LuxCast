@@ -230,6 +230,9 @@ pub fn pick<R: Runtime>(app: &AppHandle<R>, mode: &str) {
         Ok(win) => {
             exclude_from_capture(&win);
             place(&win);
+            // transparent until the page draws its shade, so it can show at once
+            let _ = win.show();
+            let _ = win.set_focus();
         }
         Err(err) => log::warn!("record: cannot open the picker: {err}"),
     }
@@ -372,7 +375,8 @@ fn begin<R: Runtime>(app: &AppHandle<R>, t: &Target) -> Result<(), String> {
             Status::Broken(err) => {
                 log::warn!("record: the picture stopped: {err}");
                 let h = handle.clone();
-                std::thread::spawn(move || stop_with(&h, Some(crate::i18n::t("Запись прервалась, сохранено то, что успело записаться", "The recording broke off; what was recorded is saved").into())));
+                let line = format!("{err}: {}", crate::i18n::t("запись остановлена и сохранена", "the recording stopped and is saved"));
+                std::thread::spawn(move || stop_with(&h, Some(line)));
             }
         }
     })?;
