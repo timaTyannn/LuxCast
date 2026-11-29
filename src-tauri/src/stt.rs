@@ -47,25 +47,26 @@ pub fn model_path(model: &str) -> PathBuf {
     home().join(format!("ggml-{model}.bin"))
 }
 
-/// The local program, wherever the zip put it.
+/// The local program, wherever the zip put it: `whisper-cli.exe` (an old zip's `main.exe` only when there
+/// is no other: in new ones it is a stub that says to use whisper-cli).
 pub fn cli() -> Option<PathBuf> {
-    fn walk(d: &Path, depth: u32) -> Option<PathBuf> {
+    fn walk(d: &Path, name: &str, depth: u32) -> Option<PathBuf> {
         for e in std::fs::read_dir(d).ok()?.flatten() {
             let p = e.path();
-            let name = p.file_name()?.to_string_lossy().to_lowercase();
-            if p.is_file() && (name == "whisper-cli.exe" || name == "main.exe") {
+            if p.is_file() && p.file_name()?.to_string_lossy().eq_ignore_ascii_case(name) {
                 return Some(p);
             }
             if p.is_dir()
                 && depth < 3
-                && let Some(f) = walk(&p, depth + 1)
+                && let Some(f) = walk(&p, name, depth + 1)
             {
                 return Some(f);
             }
         }
         None
     }
-    walk(&home().join("bin"), 0)
+    let bin = home().join("bin");
+    walk(&bin, "whisper-cli.exe", 0).or_else(|| walk(&bin, "main.exe", 0))
 }
 
 /// The download address of the newest `whisper-bin-x64.zip` in a GitHub releases page.

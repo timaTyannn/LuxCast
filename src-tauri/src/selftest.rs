@@ -211,6 +211,31 @@ pub fn run(what: String, id: Option<String>) {
         record(id.as_deref().and_then(|s| s.parse().ok()).unwrap_or(4.0));
         return;
     }
+    // `--selftest stt-install [model]`: the local recognizer downloaded (as «Download» in the settings)
+    #[cfg(windows)]
+    if what == "stt-install" {
+        let model = id.unwrap_or_else(|| "base".into());
+        let r = crate::stt::install(&model, &|stage, got, total| eprintln!("{stage} {got} {total:?}"));
+        println!("{}", serde_json::json!({ "what": "stt-install", "ok": r.is_ok(), "error": r.err(), "cli": crate::stt::cli(), "model": crate::stt::model_path(&model).is_file() }));
+        return;
+    }
+    // `--selftest stt <folder>`: the sound of a recording folder (system.wav, mic.wav) recognized locally
+    #[cfg(windows)]
+    if what == "stt" {
+        let dir = std::path::PathBuf::from(id.unwrap_or_default());
+        let x = crate::stt::sound_16k(&dir, &[]);
+        let t0 = std::time::Instant::now();
+        let r = crate::stt::run_local(&x, "base", "auto", &|p| eprintln!("progress {p}"));
+        let secs = t0.elapsed().as_secs_f64();
+        match r {
+            Ok(segs) => println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({ "what": "stt", "ok": !segs.is_empty(), "seconds": secs, "audio_s": x.len() as f64 / 16_000.0, "lines": segs })).unwrap_or_default()
+            ),
+            Err(e) => println!("{}", serde_json::json!({ "what": "stt", "ok": false, "error": e })),
+        }
+        return;
+    }
     let store = crate::settings::Store::load(crate::paths::settings_file());
     let app = tauri::Builder::default()
         .manage(store)

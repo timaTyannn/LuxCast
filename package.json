@@ -1,7 +1,7 @@
 {
   "name": "luxcast",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.4.1",
   "type": "module",
   "description": "LuxCast: a screen recorder for Windows with an editor: auto-zoom on clicks, a smooth cursor, a background and a frame",
   "license": "MIT",
