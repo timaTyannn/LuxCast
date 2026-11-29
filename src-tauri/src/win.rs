@@ -12,6 +12,8 @@ pub enum Known {
     Downloads,
     Desktop,
     Videos,
+    /// Only where a music file is picked (not among the export folders).
+    Music,
 }
 
 impl Known {
@@ -26,19 +28,21 @@ impl Known {
             Known::Downloads => t("Загрузки", "Downloads"),
             Known::Desktop => t("Рабочий стол", "Desktop"),
             Known::Videos => t("Видео", "Videos"),
+            Known::Music => t("Музыка", "Music"),
         }
     }
 
     pub fn path(self) -> Option<PathBuf> {
         #[cfg(windows)]
         {
-            use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Pictures, FOLDERID_Videos, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+            use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
             let id = match self {
                 Known::Pictures => &FOLDERID_Pictures,
                 Known::Documents => &FOLDERID_Documents,
                 Known::Downloads => &FOLDERID_Downloads,
                 Known::Desktop => &FOLDERID_Desktop,
                 Known::Videos => &FOLDERID_Videos,
+                Known::Music => &FOLDERID_Music,
             };
             // SAFETY: the returned string is freed with CoTaskMemFree after copying.
             unsafe {

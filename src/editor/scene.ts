@@ -3,7 +3,7 @@
  * sits, what the camera sees, the cursor and the click rings. The preview and the export both build
  * their frames here.
  */
-import { apply3, areaOf, bounce, camera, filterMatrix, frameRect, IDENTITY_MATRIX, idleFade, invert3, keyAt, NOTE_COLORS, noteAlpha, pathAt, rateAt, shapeAt, squareToQuad, tiltQuad, toVideo, type CursorLog, type Meta, type Note, type Project } from "./model.ts";
+import { apply3, areaOf, bounce, camera, filterMatrix, spotAt, tiltAngles, transAt, frameRect, IDENTITY_MATRIX, idleFade, invert3, keyAt, NOTE_COLORS, noteAlpha, pathAt, rateAt, shapeAt, squareToQuad, tiltQuad, toVideo, type CursorLog, type Meta, type Note, type Project } from "./model.ts";
 import type { Scene, Sprite } from "./render.ts";
 
 /** A cursor shape's place in the atlas and its size and hot spot (recording px). */
@@ -53,6 +53,7 @@ export function cardScene(W: number, H: number, card: { title: string; sub: stri
     blurs: [],
     bgT,
     filter: [...IDENTITY_MATRIX],
+    trans: null,
     sprites: [],
     layer: (g) => {
       const u = H / 1080;
@@ -274,7 +275,23 @@ export function sceneAt(t: number, W: number, H: number, c: Ctx, fps = 60): Scen
   }
   // recording px → frame px → the screen, through the 3D tilt (plain when there is none)
   const k0 = fr.w / vw;
-  const quad = tiltQuad(fr, look.tilt);
+  const tr = transAt(t, p, meta.duration_ms / 1000);
+  // «follow»: the cursor's place over the last 0.8 s, the later moments weighing more (a slow turn)
+  let followAt: [number, number] | null = null;
+  if (look.tiltMode === "follow" && look.tilt > 0.001 && log.moves.length) {
+    let sx = 0;
+    let sy = 0;
+    let sw = 0;
+    for (let k = 0; k <= 8; k++) {
+      const pt = pathAt(c.path, t * 1000 - k * 100);
+      if (!pt) continue;
+      sx += pt[0] * (9 - k);
+      sy += pt[1] * (9 - k);
+      sw += 9 - k;
+    }
+    if (sw) followAt = [Math.min(1, Math.max(0, (sx / sw - area.x) / area.w)), Math.min(1, Math.max(0, (sy / sw - area.y) / area.h))];
+  }
+  const quad = tiltQuad(fr, look.tilt, ...tiltAngles(look.tiltMode, followAt));
   const hm = squareToQuad(quad);
   const map = (x: number, y: number): [number, number] => apply3(hm, ((x - vx) * k0) / fr.w, ((y - vy) * k0) / fr.h);
   // screen px per recording px at a point (smaller where the tilted frame goes away)
@@ -333,8 +350,9 @@ export function sceneAt(t: number, W: number, H: number, c: Ctx, fps = 60): Scen
   const subs = look.subShow ? p.subtitles.filter((s) => t >= s.t0 && t < s.t1 && s.text.trim()) : [];
   const key = look.keysShow ? keyAt(log, ms) : null;
   // the spotlight: where the cursor is (none when it is hidden or out of the view)
-  const spotAt = look.spotlight > 0.01 && log.moves.length ? pathAt(c.path, ms) : null;
-  const spot = spotAt && inView(spotAt[0], spotAt[1]) ? { p: map(spotAt[0], spotAt[1]), r: 170 * kAt(spotAt[0], spotAt[1]) } : null;
+  const spotA = log.moves.length ? spotAt(p.spots, t) : 0;
+  const spotP = spotA > 0.01 ? pathAt(c.path, ms) : null;
+  const spot = spotP && inView(spotP[0], spotP[1]) ? { p: map(spotP[0], spotP[1]), r: 170 * kAt(spotP[0], spotP[1]), a: spotA } : null;
   const layer =
     notes.length || camSrc || subs.length || key || spot
       ? (g: OffscreenCanvasRenderingContext2D): void => {
@@ -344,7 +362,7 @@ export function sceneAt(t: number, W: number, H: number, c: Ctx, fps = 60): Scen
             g.beginPath();
             g.roundRect(fr.x, fr.y, fr.w, fr.h, fr.r);
             g.clip();
-            g.fillStyle = `rgba(0, 0, 0, ${0.62 * look.spotlight})`;
+            g.fillStyle = `rgba(0, 0, 0, ${0.62 * spot.a})`;
             g.fillRect(fr.x, fr.y, fr.w, fr.h);
             g.globalCompositeOperation = "destination-out";
             const grad = g.createRadialGradient(spot.p[0], spot.p[1], spot.r * 0.55, spot.p[0], spot.p[1], spot.r);
@@ -419,6 +437,7 @@ export function sceneAt(t: number, W: number, H: number, c: Ctx, fps = 60): Scen
     // the background moves with the video's own time (no jump at a cut), after the title card
     bgT: ((p.intro?.dur ?? 0) + toVideo(t, p.cuts, meta.duration_ms / 1000, p.speeds)) * look.bgMotion,
     filter: filterMatrix(look.filter, look.filterAmount),
+    trans: tr ? { kind: tr.kind, p: tr.p, crop: viewAt(tr.aT, c) } : null,
     sprites,
   };
 }

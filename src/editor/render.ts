@@ -60,6 +60,8 @@ export interface Scene {
   bgT: number;
   /** The recording's colour filter: a 3 × 4 matrix, row by row. */
   filter: number[];
+  /** A transition at a join: its kind (TRANS_KINDS' index), 0 … 1 through it, the camera on the held frame. */
+  trans: { kind: number; p: number; crop: { x: number; y: number; w: number; h: number } } | null;
   sprites: Sprite[];
   /** Drawn with Canvas 2D over everything (the notes, the camera), W × H; none when nothing is there. */
   layer: ((g: OffscreenCanvasRenderingContext2D) => void) | null;
@@ -90,6 +92,8 @@ struct U {
   fm0: vec4f,
   fm1: vec4f,
   fm2: vec4f,
+  trans: vec4f,
+  cropA: vec4f,
 };
 
 // a hidden part: its point moved to the middle of its mosaic block (about 12 blocks across the part)
@@ -111,6 +115,7 @@ fn hide(rec: vec2f) -> vec2f {
 @group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var bgTex: texture_2d<f32>;
 @group(0) @binding(3) var vid: texture_external;
+@group(0) @binding(4) var heldTex: texture_2d<f32>;
 
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
@@ -340,15 +345,52 @@ fn rounded(p: vec2f, c: vec2f, half: vec2f, r: f32) -> f32 {
   // the recording, through the camera, with a one-pixel soft edge
   let inside = clamp(0.5 - d / fw, 0.0, 1.0);
   let uv = clamp(raw, vec2f(0.0), vec2f(1.0));
+  // a transition at a join: the frame held from before the cut (A) and this one (B), as its kind says
+  let tk = u.trans.x;
+  let tp = smoothstep(0.0, 1.0, u.trans.y);
+  var uvA = uv;
+  var uvB = uv;
+  var useA = 0.0;
+  var spread = 0.0;
+  if (tk > 0.5) {
+    useA = 1.0 - tp;
+    if (tk > 1.5 && tk < 2.5) {
+      // zoom: A grows away, B settles from a little closer
+      uvA = vec2f(0.5) + (uv - vec2f(0.5)) / (1.0 + 0.3 * tp);
+      uvB = vec2f(0.5) + (uv - vec2f(0.5)) * (1.0 - 0.2 * (1.0 - tp));
+    } else if (tk > 2.5 && tk < 3.5) {
+      // slide: A goes out to the left, B comes in from the right
+      if (uv.x < 1.0 - tp) {
+        uvA = vec2f(uv.x + tp, uv.y);
+        useA = 1.0;
+      } else {
+        uvB = vec2f(uv.x - (1.0 - tp), uv.y);
+        useA = 0.0;
+      }
+    } else if (tk > 3.5 && tk < 4.5) {
+      // blur: both smeared sideways, most in the middle
+      spread = sin(3.14159 * tp) * 0.08;
+    }
+  }
   // the motion blur: the picture taken along the camera's way over the shutter (one step when it stands)
-  let n = max(1, i32(u.steps));
+  let n = max(select(1, 9, spread > 0.0), i32(u.steps));
   var v = vec3f(0.0);
+  var va = vec3f(0.0);
   for (var i = 0; i < n; i++) {
     let k = (f32(i) + 0.5) / f32(n);
     let cr = mix(u.cropBefore, u.crop, k);
-    v += textureSampleBaseClampToEdge(vid, samp, hide(cr.xy + uv * cr.zw)).rgb;
+    let jit = vec2f((k - 0.5) * spread, 0.0);
+    v += textureSampleBaseClampToEdge(vid, samp, hide(cr.xy + clamp(uvB + jit, vec2f(0.0), vec2f(1.0)) * cr.zw)).rgb;
+    va += textureSampleLevel(heldTex, samp, u.cropA.xy + clamp(uvA + jit, vec2f(0.0), vec2f(1.0)) * u.cropA.zw, 0.0).rgb;
   }
   v = v / f32(n);
+  if (tk > 0.5) {
+    v = mix(v, va / f32(n), useA);
+    if (tk > 4.5) {
+      // flash: through white at the middle
+      v = mix(v, vec3f(1.0), 1.0 - abs(2.0 * tp - 1.0));
+    }
+  }
   // the colour filter (an identity matrix when there is none)
   v = clamp(vec3f(dot(u.fm0.xyz, v) + u.fm0.w, dot(u.fm1.xyz, v) + u.fm1.w, dot(u.fm2.xyz, v) + u.fm2.w), vec3f(0.0), vec3f(1.0));
   col = mix(col, v, inside);
@@ -514,7 +556,7 @@ export class Renderer {
       primitive: { topology: "triangle-list" },
     });
     const sampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
-    const ubo = device.createBuffer({ size: 512, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const ubo = device.createBuffer({ size: 528, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const subo = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const inst = device.createBuffer({ size: 48 * 64, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
     const atlas = device.createTexture({ size: [ATLAS, ATLAS], format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
@@ -536,6 +578,23 @@ export class Renderer {
   }
 
   private bg: Bg = { kind: "color", c: [0.04, 0.04, 0.04] };
+  /** The frame before a cut, held for a transition (1 × 1 until one is). */
+  private heldTex: GPUTexture | null = null;
+  /** The recording moment of the held frame (s), or none. */
+  heldAt: number | null = null;
+
+  /** Keeps `src` (the last frame before a cut) for the transition after it. */
+  holdFrame(src: VideoFrame | HTMLVideoElement, at: number): void {
+    const w = src instanceof VideoFrame ? src.displayWidth : src.videoWidth;
+    const h = src instanceof VideoFrame ? src.displayHeight : src.videoHeight;
+    if (!w || !h) return;
+    if (!this.heldTex || this.heldTex.width !== w || this.heldTex.height !== h) {
+      this.heldTex?.destroy();
+      this.heldTex = this.device.createTexture({ size: [w, h], format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
+    }
+    this.device.queue.copyExternalImageToTexture({ source: src }, { texture: this.heldTex }, [w, h]);
+    this.heldAt = at;
+  }
 
   setBackground(bg: Bg): void {
     this.bg = bg;
@@ -570,6 +629,7 @@ export class Renderer {
         blurs: [],
         bgT,
         filter: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0],
+        trans: null,
         sprites: [],
         layer: null,
       });
@@ -585,7 +645,7 @@ export class Renderer {
   draw(ctx: GPUCanvasContext, video: HTMLVideoElement | VideoFrame, sc: Scene): void {
     const d = this.device;
     const bg = this.bg;
-    const u = new Float32Array(128);
+    const u = new Float32Array(132);
     u.set([sc.W, sc.H, bg.kind === "color" ? 0 : bg.kind === "gradient" ? 1 : bg.kind === "image" ? 2 : bg.kind === "live" ? 4 : 3, sc.shadow], 0);
     const c0 = bg.kind === "color" ? bg.c : bg.kind === "gradient" ? bg.a : bg.kind === "mesh" || bg.kind === "live" ? bg.base : [0, 0, 0];
     const c1 = bg.kind === "gradient" ? bg.b : c0;
@@ -619,7 +679,12 @@ export class Renderer {
     }
     const fm = sc.filter.length === 12 ? sc.filter : [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
     u.set(fm, 112);
+    if (sc.trans) {
+      u.set([sc.trans.kind, sc.trans.p, 0, 0], 124);
+      u.set([sc.trans.crop.x, sc.trans.crop.y, sc.trans.crop.w, sc.trans.crop.h], 128);
+    }
     d.queue.writeBuffer(this.ubo, 0, u);
+    if (!this.heldTex) this.heldTex = d.createTexture({ size: [1, 1], format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
     const ext = d.importExternalTexture({ source: video });
     const group = d.createBindGroup({
       layout: this.main.getBindGroupLayout(0),
@@ -628,6 +693,7 @@ export class Renderer {
         { binding: 1, resource: this.sampler },
         { binding: 2, resource: this.bgTex.createView() },
         { binding: 3, resource: ext },
+        { binding: 4, resource: this.heldTex.createView() },
       ],
     });
     const layerTex = this.paintLayer(sc);

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-music-save"
+description = "Enables the music_save command without any pre-configured scope."
+commands.allow = ["music_save"]
+
+[[permission]]
+identifier = "deny-music-save"
+description = "Denies the music_save command without any pre-configured scope."
+commands.deny = ["music_save"]

@@ -25,6 +25,7 @@ mod import;
 mod library;
 mod loudness;
 mod monitors;
+mod music;
 mod net;
 mod paths;
 mod record;
@@ -130,6 +131,8 @@ fn main() {
             copy_file,
             audio_levels,
             clean_audio,
+            music_import,
+            music_save,
             export_track,
             export_samples,
             export_begin,
@@ -815,6 +818,64 @@ async fn clean_audio(id: String, files: Vec<String>) -> Result<Vec<String>, Stri
     tauri::async_runtime::spawn_blocking(move || files.iter().filter(|f| dir.join(f).is_file()).map(|f| denoise::clean_file(&dir, f)).collect::<Result<Vec<_>, _>>())
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// «Your music…»: a sound file picked (Windows' «Open» dialog), decoded into the recording's folder.
+#[tauri::command]
+async fn music_import(app: AppHandle, window: WebviewWindow, id: String) -> Result<Option<music::Clip>, String> {
+    let dir = library::dir_of(&paths::recordings_dir(), &id).filter(|d| d.is_dir()).ok_or("no recording")?;
+    #[cfg(windows)]
+    {
+        let owner = owner_hwnd(&window);
+        let filter = vec![(i18n::t("Музыка", "Music").to_owned(), "*.mp3;*.wav;*.m4a;*.aac;*.flac;*.wma;*.ogg;*.opus".to_owned())];
+        let start = win::Known::Music.path();
+        let picked = on_main(&app, move || win::pick_files(owner.map(|h| windows::Win32::Foundation::HWND(h as *mut _)), start.as_deref(), &filter, false)).await??;
+        let Some(file) = picked.into_iter().next() else {
+            return Ok(None);
+        };
+        let clip = tauri::async_runtime::spawn_blocking(move || music::import(&dir, Path::new(&file))).await.map_err(|e| e.to_string())??;
+        Ok(Some(clip))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, window, dir);
+        Err("Windows only".into())
+    }
+}
+
+/// A track the editor composed: the body is 48 kHz stereo 16-bit samples (little-endian); `x-id` and `x-name`
+/// (URI-encoded) in the headers.
+#[tauri::command]
+async fn music_save(request: tauri::ipc::Request<'_>) -> Result<music::Clip, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("raw body expected".into());
+    };
+    let id = header(&request, "x-id").ok_or("no recording")?.to_owned();
+    let name = header(&request, "x-name").map(|n| n.to_owned()).unwrap_or_default();
+    let dir = library::dir_of(&paths::recordings_dir(), &id).filter(|d| d.is_dir()).ok_or("no recording")?;
+    let samples: Vec<f32> = bytes.as_chunks::<2>().0.iter().map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0).collect();
+    let name = urlencoding_decode(&name);
+    tauri::async_runtime::spawn_blocking(move || music::save(&dir, &samples, &name)).await.map_err(|e| e.to_string())?
+}
+
+/// `%XX` escapes undone (a header carries only ASCII).
+fn urlencoding_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Ok(v) = u8::from_str_radix(&s[i + 1..(i + 3).min(s.len())], 16)
+        {
+            out.push(v);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// «Copy»: the exported file on the clipboard, to paste into a chat.

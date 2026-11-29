@@ -25,16 +25,21 @@ makes no network requests.
   sound and cursor run on one clock: they stay together, pauses included.
 - **The editor.** A background (a live one that moves with the video: aurora, silk, plasma, rays, grain,
   threads, dither, mother-of-pearl, grid, hills; a mesh or plain gradient, a colour, your own picture or
-  your desktop's wallpaper), padding, corner radius and shadow; a colour filter on the recording (vivid,
-  warm, cool, film, faded, mono, noir, night) at the strength you set; the frame cropped to the part that matters; the cursor's
-  size and smoothing, click rings, a bounce on click, hiding it when it stands still, a soft halo under
-  it or a spotlight that dims the rest of the picture; auto-zoom on clicks
+  your desktop's wallpaper; any of them in colours of your own), padding, corner radius and shadow; a
+  colour filter on the recording (vivid, warm, cool, film, faded, mono, noir, night) at the strength you
+  set; the frame cropped to the part that matters; the cursor's size and smoothing, click rings, a
+  bounce on click, hiding it when it stands still, a soft halo under it; a spotlight that dims the rest
+  of the picture around the cursor, on its own timeline track; auto-zoom on clicks
   (made once, «Auto-zoom again» redoes it) and your own zooms on the timeline, each with its depth, its
   centre or following the cursor, with motion blur while the camera moves; pieces cut out; pieces played
   faster or slower (0.25× to 4×, the voice keeps its pitch); notes on the picture (a caption, an arrow,
   a box) that stay on what they point at when the camera zooms; your webcam recorded beside the screen
   and shown in a corner, round or square; your voice recorded over the video in the editor; the frame
-  turned in 3D; looks saved under a name (and four that come with it); subtitles from speech, corrected
+  turned in 3D (right, left, back, forward, or slowly toward the cursor); a transition at every place
+  something was cut out (dissolve, zoom, slide, blur, flash; each cut can have its own); music under the
+  whole video, quieter while someone speaks, faded in and out: a file of your own or a track composed
+  right there to the video's length (tech, calm, lo-fi, upbeat, presentation, ambient; each click
+  another take); looks saved under a name (and four that come with it); subtitles from speech, corrected
   in place, drawn into the video and saved as .srt; 16:9, 9:16, 1:1, 4:3 or as recorded. Every change
   is saved by itself, and the look becomes the one new recordings start with.
 - **For how-to videos.** Shortcuts shown on screen as keycaps (only shortcuts and keys that type

@@ -47,6 +47,9 @@ pub struct Opts {
     /// GIF: play again and again.
     #[serde(default = "yes")]
     pub r#loop: bool,
+    /// Music under the whole video (music.rs).
+    #[serde(default)]
+    pub music: Option<crate::music::MusicOpts>,
 }
 
 fn yes() -> bool {
@@ -394,21 +397,45 @@ pub fn sound(dir: &Path, o: &Opts) -> Vec<i16> {
     let mut acc = vec![0f32; lead];
     acc.extend(mix_f32(dir, &o.pieces(), o.system, o.mic, o.clean));
     acc.extend(std::iter::repeat_n(0f32, (o.trail.clamp(0.0, 30.0) * rate).round() as usize * 2));
-    if o.voice > 0.0 {
-        for v in o.voices.iter().filter(|v| voice_name_ok(&v.file)) {
-            let s = read_wav(&dir.join(cleaned(dir, &v.file, o.clean)));
-            let at = lead + (v.at.max(0.0) * rate).round() as usize * 2;
-            for (k, x) in s.iter().enumerate() {
-                let Some(slot) = acc.get_mut(at + k) else { break };
-                *slot += f32::from(*x) * o.voice;
+    add_voices(&mut acc, dir, o, lead);
+    if let Some(m) = o.music.as_ref().filter(|m| crate::music::name_ok(&m.file)) {
+        let music = read_wav(&dir.join(&m.file));
+        // the music goes quieter under the microphone and the narration (or, without them, the PC's sound)
+        let speaks = (o.mic > 0.0 && dir.join("mic.wav").is_file()) || (o.voice > 0.0 && o.voices.iter().any(|v| voice_name_ok(&v.file)));
+        let key = if speaks {
+            let mut k = vec![0f32; lead];
+            if o.mic > 0.0 {
+                k.extend(mix_f32(dir, &o.pieces(), 0.0, o.mic, o.clean));
             }
-        }
+            k.resize(acc.len(), 0.0);
+            add_voices(&mut k, dir, o, lead);
+            k
+        } else {
+            acc.clone()
+        };
+        crate::music::mix_into(&mut acc, &music, m, &key);
     }
     if o.loudness {
         let db = crate::loudness::normalize(&mut acc);
         log::info!("export: sound evened out by {db:+.1} dB");
     }
     to_i16(&acc)
+}
+
+/// The narration clips added into `acc` (the video's sound, `lead` samples of title card first).
+fn add_voices(acc: &mut [f32], dir: &Path, o: &Opts, lead: usize) {
+    if o.voice <= 0.0 {
+        return;
+    }
+    let rate = f64::from(crate::capture::audio::RATE);
+    for v in o.voices.iter().filter(|v| voice_name_ok(&v.file)) {
+        let s = read_wav(&dir.join(cleaned(dir, &v.file, o.clean)));
+        let at = lead + (v.at.max(0.0) * rate).round() as usize * 2;
+        for (k, x) in s.iter().enumerate() {
+            let Some(slot) = acc.get_mut(at + k) else { break };
+            *slot += f32::from(*x) * o.voice;
+        }
+    }
 }
 
 /// [`mix`] before it is held inside 16 bits.
@@ -547,6 +574,7 @@ mod tests {
             loudness: false,
             srt: None,
             clean: false,
+            music: None,
             lead: 0.0,
             trail: 0.0,
             r#loop: true,

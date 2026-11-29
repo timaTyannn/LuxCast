@@ -6,6 +6,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { runExport } from "./exporter.ts";
 import { background, open, prepare } from "./load.ts";
+import { compose } from "./musicgen.ts";
 import { Renderer } from "./render.ts";
 
 export async function run(what: string, id: string | null): Promise<void> {
@@ -23,6 +24,7 @@ export async function run(what: string, id: string | null): Promise<void> {
       }
       // with a cut in the middle and another look
       o.ctx.project.cuts = [{ id: 1, t0: 1, t1: 2 }];
+      o.ctx.project.look.trans = "slide";
       o.ctx.project.look.aspect = "1:1";
       report.cut = await runExport(r, o.ctx, o.info.id, { format: "mp4", height: 720, fps: 30, loudness: false }, () => undefined, () => false);
       // cropped to a 16:9 piece, in its own proportion: 1280 × 720
@@ -50,6 +52,12 @@ export async function run(what: string, id: string | null): Promise<void> {
       o.ctx.project.look.filter = "film";
       r.setBackground(await background("live:silk"));
       report.live = await runExport(r, o.ctx, o.info.id, { format: "mp4", height: 1080, fps: 120, loudness: false }, () => undefined, () => false);
+      // music composed here, saved beside the recording, mixed under the sound
+      const pcm = await compose("upbeat", 8, 7);
+      const clip = await invoke<{ file: string; dur_ms: number }>("music_save", new Uint8Array(pcm.buffer), { headers: { "x-id": o.info.id, "x-name": "test" } });
+      o.ctx.project.music = { file: clip.file, name: "test", dur: clip.dur_ms / 1000, volume: 0.5, duck: 0.6, fadeIn: 1, fadeOut: 1, offset: 0 };
+      report.musicFile = clip.file;
+      report.music = await runExport(r, o.ctx, o.info.id, { format: "mp4", height: 720, fps: 30, loudness: true }, () => undefined, () => false);
     } catch (e) {
       report.error = String(e instanceof Error ? `${e.name}: ${e.message}` : e);
     }

@@ -135,17 +135,43 @@ export async function open(id: string | null): Promise<Opened> {
   return { info, ctx, atlas: canvas };
 }
 
-/** The background a look names, for the renderer (a picture is loaded). */
-export async function background(bg: string): Promise<Bg> {
+/** The colours a background is made of, «#rrggbb», in the order «Colours» shows them (none for a picture). */
+export function presetColors(bg: string): string[] {
   const [kind, name] = bg.split(":");
-  if (kind === "color") return { kind: "color", c: hex(COLORS.find((c) => c.id === name)?.c ?? "#0B0B0B") };
   if (kind === "live") {
     const l = LIVES.find((x) => x.id === name) ?? LIVES[0];
-    return { kind: "live", style: l.style, base: hex(l.base), pal: l.pal.map(hex) };
+    return [l.base, ...l.pal];
   }
   if (kind === "mesh") {
     const m = MESHES.find((x) => x.id === name) ?? MESHES[0];
-    return { kind: "mesh", base: hex(m.base), blobs: m.blobs.map(([x, y, r, c]) => ({ x, y, r, c: hex(c) })) };
+    return [m.base, ...m.blobs.map((b) => b[3])];
+  }
+  if (kind === "color") return [COLORS.find((c) => c.id === name)?.c ?? "#0B0B0B"];
+  if (kind === "gradient") {
+    const g = GRADIENTS.find((x) => x.id === name) ?? GRADIENTS[0];
+    return [g.a, g.b];
+  }
+  return [];
+}
+
+/** A background's colours with the ones changed by hand (`custom`: the look's bgColors) put over them. */
+export function colorsOf(bg: string, custom: string): string[] {
+  const own = custom ? custom.split(",") : [];
+  return presetColors(bg).map((c, i) => (own[i] ? `#${own[i]}` : c));
+}
+
+/** The background a look names, for the renderer (a picture is loaded), in its colours. */
+export async function background(bg: string, custom = ""): Promise<Bg> {
+  const [kind, name] = bg.split(":");
+  const cs = colorsOf(bg, custom).map(hex);
+  if (kind === "color") return { kind: "color", c: cs[0] };
+  if (kind === "live") {
+    const l = LIVES.find((x) => x.id === name) ?? LIVES[0];
+    return { kind: "live", style: l.style, base: cs[0], pal: cs.slice(1) };
+  }
+  if (kind === "mesh") {
+    const m = MESHES.find((x) => x.id === name) ?? MESHES[0];
+    return { kind: "mesh", base: cs[0], blobs: m.blobs.map(([x, y, r], i) => ({ x, y, r, c: cs[i + 1] })) };
   }
   if (kind === "image" && name) {
     try {
@@ -155,12 +181,13 @@ export async function background(bg: string): Promise<Bg> {
       // gone: the default gradient below
     }
   }
-  const g = GRADIENTS.find((x) => x.id === name) ?? GRADIENTS[0];
+  if (kind === "gradient") return { kind: "gradient", a: cs[0], b: cs[1] };
+  const g = GRADIENTS[0];
   return { kind: "gradient", a: hex(g.a), b: hex(g.b) };
 }
 
 /** Puts a recording's look into the renderer (the background, the cursors). */
 export async function prepare(r: Renderer, o: Opened): Promise<void> {
   r.setAtlas(o.atlas);
-  r.setBackground(await background(o.ctx.project.look.bg));
+  r.setBackground(await background(o.ctx.project.look.bg, o.ctx.project.look.bgColors));
 }

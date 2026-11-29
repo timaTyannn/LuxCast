@@ -8,14 +8,15 @@
  * With `?selftest=…` (LuxCast.exe --selftest, a hidden window) it runs src/editor/selftest.ts instead.
  */
 import "./editor.css";
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke as tauriInvoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { setLang, t, size as fmtSize } from "../common/i18n.ts";
 import { svg } from "../common/icons.ts";
 import { runExport, type Choice } from "./exporter.ts";
-import { background, bgUrl, call as invoke, COLORS, demo, fileUrl, GRADIENTS, LIVES, liveCss, MESHES, meshCss, open, prepare, type Opened } from "./load.ts";
-import { areaOf, BUILTIN_PRESETS, camera, cropOf, FILTERS, findPauses, lookOf, cutAt, keptRanges, NOTE_COLORS, normalizeCuts, normalizeSpeeds, outDuration, outSize, pathAt, planZooms, rateAt, smoothPath, SPEEDS, styleOf, toRecording, toVideo, ZOOM_DEPTHS, type Area, type Aspect, type Cut, type Note, type NoteColor, type NoteKind, type Project, type Speed, type Voice, type Zoom } from "./model.ts";
+import { background, bgUrl, call as invoke, COLORS, colorsOf, demo, fileUrl, GRADIENTS, LIVES, liveCss, MESHES, meshCss, open, prepare, type Opened } from "./load.ts";
+import { areaOf, BUILTIN_PRESETS, camera, cropOf, FILTERS, findPauses, musicGain, TILT_MODES, TRANS_KINDS, transAt, lookOf, cutAt, keptRanges, NOTE_COLORS, normalizeCuts, normalizeSpeeds, outDuration, outSize, pathAt, planZooms, rateAt, smoothPath, SPEEDS, styleOf, toRecording, toVideo, ZOOM_DEPTHS, type Area, type Aspect, type Cut, type Note, type NoteColor, type NoteKind, type Project, type Music, type Speed, type Spot, type TransKind, type Voice, type Zoom } from "./model.ts";
+import { compose, MUSIC_STYLES, type MusicStyle } from "./musicgen.ts";
 import { Renderer } from "./render.ts";
 import { cardScene, sceneAt } from "./scene.ts";
 
@@ -26,7 +27,7 @@ let r: Renderer | null = null;
 let o: Opened | null = null;
 let viewCtx: GPUCanvasContext | null = null;
 let dur = 0;
-type Kind = "zoom" | "cut" | "speed" | "note" | "voice";
+type Kind = "zoom" | "cut" | "speed" | "note" | "voice" | "spot";
 type Item = Zoom | Cut | Speed | Note | Voice;
 /** A narration being recorded: where it starts (recording time). */
 let voiceRec: { t0: number } | null = null;
@@ -117,7 +118,7 @@ async function boot(): Promise<void> {
   }
   viewCtx = r.attach(view);
   // the demo (a plain browser) can draw any background alone, to look at them side by side
-  if (demo) Object.assign(window, { luxBgPicture: async (bg: string, w: number, h: number, t: number) => URL.createObjectURL(await r!.picture(await background(bg), w, h, t)) });
+  if (demo) Object.assign(window, { luxBgPicture: async (bg: string, w: number, h: number, t: number) => URL.createObjectURL(await r!.picture(await background(bg), w, h, t)), luxCompose: compose });
   window.addEventListener("resize", () => {
     layout();
     paint();
@@ -205,6 +206,8 @@ async function load(id: string | null): Promise<void> {
     if (sounds[k]) sounds[k]!.crossOrigin = "anonymous";
   }
   setVolumes();
+  musicLevels = null;
+  setMusic();
   camStart = (o.info.meta.camera_start_ms ?? 0) / 1000;
   if (o.info.meta.camera) {
     camVideo.src = fileUrl(rid, "camera.mp4");
@@ -275,7 +278,8 @@ function undo(back: boolean): void {
   to.push(JSON.stringify(P()));
   o.ctx.project = JSON.parse(prev) as Project;
   o.ctx.path = smoothPath(o.ctx.log.moves, P().look.cursorSmooth, o.ctx.log.clicks);
-  void background(P().look.bg).then((b) => {
+  if (musicAudio?.src.split("/").pop() !== P().music?.file) setMusic();
+  void background(P().look.bg, P().look.bgColors).then((b) => {
     r!.setBackground(b);
     paint();
   });
@@ -402,6 +406,141 @@ async function drawLivePics(done: () => void): Promise<void> {
     livePicsBusy = false;
   }
   done();
+}
+
+/** The music's player for the preview, and the sound levels (recording time, 50 ms) it ducks under. */
+let musicAudio: HTMLAudioElement | null = null;
+let musicLevels: number[] | null = null;
+let musicDuck = 1;
+
+/** A length as m:ss. */
+function fmtDur(s: number): string {
+  const r = Math.round(s);
+  return `${Math.floor(r / 60)}:${String(r % 60).padStart(2, "0")}`;
+}
+
+/** The video's full length with the title cards, s. */
+function totalOut(): number {
+  return (P().intro?.dur ?? 0) + outDuration(P().cuts, dur, P().speeds) + (P().outro?.dur ?? 0);
+}
+
+/** The side panel's «Music»: a file of one's own or a track composed here; its volume, ducking and fades. */
+function buildMusic(): void {
+  if (!o) return;
+  const mu = section(t("edMusic"));
+  const m = P().music;
+  if (m) {
+    const row = $("div", "ed-music-now", `${svg("audio", 13)}<span class="nm">${esc(m.name || m.file)}</span><span class="du">${fmtDur(m.dur)}</span>`);
+    const off = $("button", "ed-link", esc(t("edMusicRemove"))) as HTMLButtonElement;
+    off.type = "button";
+    off.addEventListener("click", () => {
+      snapshot();
+      P().music = null;
+      setMusic();
+      buildSide();
+      commit();
+    });
+    row.append(off);
+    mu.append(row);
+    const set = (f: (x: Music, v: number) => void) => (v: number): void => {
+      f(P().music!, v);
+      syncMusic(!video.paused);
+    };
+    const secs = (v: number): string => `${v.toFixed(1).replace(".", ",")} ${t("edSec")}`;
+    slider(mu, t("edMusicVolume"), 0, 1, () => P().music!.volume, set((x, v) => (x.volume = v)), pct, { look: false });
+    slider(mu, t("edMusicDuck"), 0, 0.9, () => P().music!.duck, set((x, v) => (x.duck = v)), pct, { look: false });
+    slider(mu, t("edMusicFadeIn"), 0, 5, () => P().music!.fadeIn, set((x, v) => (x.fadeIn = v)), secs, { look: false });
+    slider(mu, t("edMusicFadeOut"), 0, 8, () => P().music!.fadeOut, set((x, v) => (x.fadeOut = v)), secs, { look: false });
+  }
+  // composed here: each click another take in that style
+  mu.append($("p", "ed-note", esc(t("edMusicCompose"))));
+  const chips = $("div", "ed-chips");
+  for (const s of MUSIC_STYLES) {
+    const b = $("button", "ed-chip", `<span>${esc(s[lang()])}</span>`) as HTMLButtonElement;
+    b.type = "button";
+    b.addEventListener("click", () => void composeMusic(s.id, b));
+    chips.append(b);
+  }
+  mu.append(chips);
+  const own = $("button", "ed-btn line ed-gap-top", `${svg("audio", 13)}<span>${esc(t("edMusicOwn"))}</span>`) as HTMLButtonElement;
+  own.type = "button";
+  own.addEventListener("click", () => {
+    if (!o) return;
+    own.disabled = true;
+    void invoke<{ file: string; name: string; dur_ms: number } | null>("music_import", { id: o.info.id })
+      .then((c) => {
+        if (c) useMusic(c.file, c.name, c.dur_ms / 1000);
+      })
+      .catch((e) => say(String(e), true))
+      .finally(() => (own.disabled = false));
+  });
+  mu.append(own);
+}
+/** A track composed in `style` as long as the video, saved beside the recording and put under it. */
+async function composeMusic(style: MusicStyle, btn: HTMLButtonElement): Promise<void> {
+  if (!o) return;
+  const id = o.info.id;
+  btn.disabled = true;
+  say(t("edMusicComposing"));
+  try {
+    const pcm = await compose(style, totalOut() + 1, Date.now() & 0x7fffffff);
+    const name = MUSIC_STYLES.find((s) => s.id === style)![lang()];
+    const c = await tauriInvoke<{ file: string; name: string; dur_ms: number }>("music_save", new Uint8Array(pcm.buffer), { headers: { "x-id": id, "x-name": encodeURIComponent(name) } });
+    useMusic(c.file, name, c.dur_ms / 1000);
+    say(t("edMusicDone"));
+  } catch (e) {
+    say(String(e), true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/** The music file put under the video, keeping the settings of the one before. */
+function useMusic(file: string, name: string, len: number): void {
+  snapshot();
+  const was = P().music;
+  P().music = { file, name, dur: len, volume: was?.volume ?? 0.35, duck: was?.duck ?? 0.6, fadeIn: was?.fadeIn ?? 1, fadeOut: was?.fadeOut ?? 2.5, offset: 0 };
+  setMusic();
+  buildSide();
+  commit();
+}
+
+/** The preview's music player on the current file; the sound levels it ducks under, once. */
+function setMusic(): void {
+  musicAudio?.pause();
+  musicAudio = null;
+  const m = P().music;
+  if (!o || !m) return;
+  musicAudio = new Audio(fileUrl(o.info.id, m.file));
+  musicAudio.crossOrigin = "anonymous";
+  musicAudio.loop = true;
+  if (!musicLevels) {
+    void invoke<number[]>("audio_levels", { id: o.info.id, voices: P().voices.map((v) => [v.file, v.t0]) })
+      .then((l) => (musicLevels = l ?? []))
+      .catch(() => (musicLevels = []));
+  }
+  syncMusic(!video.paused);
+}
+
+/** The music at the playhead: its place in the video (title cards too), its volume through fades and ducking. */
+function syncMusic(playing: boolean): void {
+  const m = P().music;
+  const a = musicAudio;
+  if (!o || !m || !a) return;
+  const lead = P().intro?.dur ?? 0;
+  const vt = cardPreview === "outro" ? lead + outDuration(P().cuts, dur, P().speeds) : lead + toVideo(video.currentTime, P().cuts, dur, P().speeds);
+  // under speech (or any sound, as the export does without a voice) a little quieter, eased
+  const idx = Math.floor((video.currentTime * 1000) / 50);
+  const loud = !!musicLevels && (musicLevels[idx] ?? -120) > -42;
+  musicDuck += ((loud ? 1 - m.duck : 1) - musicDuck) * (loud ? 0.35 : 0.08);
+  a.volume = Math.min(1, Math.max(0, musicGain(m, vt, totalOut()) * musicDuck));
+  if (!playing || voiceRec) {
+    if (!a.paused) a.pause();
+    return;
+  }
+  const want = m.dur > 0 ? (m.offset + vt) % m.dur : m.offset + vt;
+  if (a.paused || Math.abs(a.currentTime - want) > 0.25) a.currentTime = want;
+  if (a.paused) void a.play().catch(() => undefined);
 }
 
 /** The side panel's «Pauses»: the dead stretches found, cut out or played at 4× in one go. */
@@ -588,7 +727,7 @@ async function applyLook(style: Record<string, unknown>): Promise<void> {
   snapshot();
   P().look = lookOf({ ...styleOf(P().look), ...style });
   o.ctx.path = smoothPath(o.ctx.log.moves, P().look.cursorSmooth, o.ctx.log.clicks);
-  r!.setBackground(await background(P().look.bg));
+  r!.setBackground(await background(P().look.bg, P().look.bgColors));
   buildSide();
   layout();
   commit(true);
@@ -646,7 +785,16 @@ function paint(): void {
     tag.classList.remove("on");
     return;
   }
-  r.draw(viewCtx, video, sceneAt(tt, view.width, view.height, viewCtxNow()));
+  const sc = sceneAt(tt, view.width, view.height, viewCtxNow());
+  if (sc.trans) {
+    // the frame before the cut is needed: held while playing; fetched by a second player when scrubbed here
+    const aT = transAt(tt, P(), dur)?.aT ?? 0;
+    if (r.heldAt === null || Math.abs(r.heldAt - aT) > 0.1) {
+      holdFrom(aT);
+      sc.trans = null;
+    }
+  }
+  r.draw(viewCtx, video, sc);
   if (cropDraft) {
     tag.classList.remove("on");
     placeCrop();
@@ -925,6 +1073,8 @@ function play(): void {
           video.pause();
           return;
         }
+        // the frame before the cut, held for the transition into the next piece
+        r?.holdFrame(video, Math.max(0, cut.t0 - 0.02));
         video.currentTime = cut.t1;
         syncSounds(true, true);
       } else if (tt >= end - 0.01) {
@@ -937,6 +1087,28 @@ function play(): void {
     };
     video.requestVideoFrameCallback(step);
   });
+}
+
+/** A second, hidden player of the recording: it shows the frame before a cut when the playhead is scrubbed into a transition. */
+const helper = document.createElement("video");
+helper.muted = true;
+helper.preload = "auto";
+helper.crossOrigin = "anonymous";
+let helperFor: number | null = null;
+function holdFrom(aT: number): void {
+  if (!o || !r || helperFor === aT) return;
+  helperFor = aT;
+  const src = fileUrl(o.info.id, "screen.mp4");
+  if (helper.src !== src) helper.src = src;
+  const done = (): void => {
+    helper.removeEventListener("seeked", done);
+    if (helperFor !== aT || !r) return;
+    r.holdFrame(helper, aT);
+    helperFor = null;
+    paint();
+  };
+  helper.addEventListener("seeked", done);
+  helper.currentTime = aT;
 }
 
 /** A sound's file for the preview: its cleaned one when «Clean the sound» is on (system.wav never). */
@@ -971,6 +1143,7 @@ function syncVoices(playing: boolean): void {
 /** The two sound tracks and the camera follow the picture: started, stopped, pulled back when they drift. */
 function syncSounds(playing: boolean, force = false): void {
   syncVoices(playing);
+  syncMusic(playing);
   if (hasCam()) {
     const want = Math.max(0, video.currentTime - camStart);
     if (!playing) camVideo.pause();
@@ -1152,9 +1325,61 @@ function buildSide(): void {
   const setBg = async (value: string): Promise<void> => {
     snapshot();
     look().bg = value;
+    look().bgColors = "";
     r!.setBackground(await background(value));
     paintSwatches();
     commit(true);
+  };
+  // the background's own colours, each changed by hand (Windows' colour picker); «Reset» brings them back
+  const colorsRow = $("div", "ed-row ed-gap ed-bgcolors");
+  let colorsTaken = false;
+  const paintColors = (): void => {
+    colorsRow.innerHTML = "";
+    const cs = colorsOf(look().bg, look().bgColors);
+    colorsRow.style.display = cs.length ? "" : "none";
+    colorsRow.append($("span", "lbl", esc(t("edBgColors"))));
+    const list = $("div", "ed-bgcolors-list");
+    cs.forEach((c, i) => {
+      const inp = document.createElement("input");
+      inp.type = "color";
+      inp.className = "ed-colorpick";
+      inp.value = c.toLowerCase();
+      inp.title = i === 0 && cs.length > 2 ? t("edBgBase") : c.toUpperCase();
+      inp.addEventListener("click", () => {
+        if (!colorsTaken) snapshot();
+        colorsTaken = true;
+      });
+      inp.addEventListener("input", () => {
+        const all = colorsOf(look().bg, look().bgColors);
+        all[i] = inp.value;
+        look().bgColors = all.map((x) => x.slice(1).toLowerCase()).join(",");
+        void background(look().bg, look().bgColors).then((b) => {
+          r!.setBackground(b);
+          paint();
+        });
+      });
+      inp.addEventListener("change", () => {
+        colorsTaken = false;
+        paintColors();
+        commit(true);
+      });
+      list.append(inp);
+    });
+    colorsRow.append(list);
+    if (look().bgColors) {
+      const reset = $("button", "ed-link", esc(t("edBgReset"))) as HTMLButtonElement;
+      reset.type = "button";
+      reset.addEventListener("click", () => {
+        snapshot();
+        look().bgColors = "";
+        void background(look().bg).then((b) => {
+          r!.setBackground(b);
+          paintColors();
+          commit(true);
+        });
+      });
+      colorsRow.append(reset);
+    }
   };
   const paintSwatches = (): void => {
     sw.innerHTML = "";
@@ -1178,6 +1403,7 @@ function buildSide(): void {
       if (livePics.size < LIVES.length) void drawLivePics(() => shown === "live" && paintSwatches());
     }
     if (motionRow) motionRow.style.display = shown === "live" ? "" : "none";
+    paintColors();
     if (shown === "color") for (const c of COLORS) add(`color:${c.id}`, c.c, c[lang()]);
     if (shown === "image") {
       // the desktop's wallpaper: copied into the library when picked
@@ -1213,11 +1439,29 @@ function buildSide(): void {
     shown = v;
     paintSwatches();
   });
-  bg.append(sw);
+  bg.append(sw, colorsRow);
   slider(bg, t("edBgMotion"), 0, 1, () => look().bgMotion, (v) => (look().bgMotion = v), pct);
   motionRow = bg.lastElementChild as HTMLElement;
   motionRow.classList.add("ed-gap");
   paintSwatches();
+  // the joins: how a piece goes into the next where something was cut out
+  const tj = section(t("edTrans"));
+  const tchips = $("div", "ed-chips");
+  for (const k of TRANS_KINDS) {
+    const b = $("button", `ed-chip${look().trans === k ? " on" : ""}`, `<span>${esc(t(`edTrans_${k}`))}</span>`) as HTMLButtonElement;
+    b.type = "button";
+    b.addEventListener("click", () => {
+      snapshot();
+      look().trans = k;
+      buildSide();
+      commit(true);
+    });
+    tchips.append(b);
+  }
+  tj.append(tchips);
+  slider(tj, t("edTransDur"), 0.2, 1.5, () => look().transDur, (v) => (look().transDur = v), (v) => `${v.toFixed(1).replace(".", ",")} ${t("edSec")}`, { off: look().trans === "none" });
+  (tj.lastElementChild as HTMLElement).classList.add("ed-gap");
+  tj.append($("p", "ed-note", esc(t(P().cuts.length ? "edTransLine" : "edTransNoCuts"))));
   // the recording's colour filter
   const fi = section(t("edFilter"));
   const fchips = $("div", "ed-chips");
@@ -1248,6 +1492,27 @@ function buildSide(): void {
   slider(fr, t("edRadius"), 0, 40, () => look().radius, (v) => (look().radius = Math.round(v)), (v) => `${Math.round(v)}`);
   slider(fr, t("edShadow"), 0, 1, () => look().shadow, (v) => (look().shadow = v), pct);
   slider(fr, t("edTilt"), 0, 1, () => look().tilt, (v) => (look().tilt = v), pct);
+  // which way it turns: four presets, or toward the cursor
+  const tiltChips = $("div", "ed-chips ed-gap-top");
+  const paintTilt = (): void => {
+    for (const b of tiltChips.children) b.classList.toggle("on", (b as HTMLElement).dataset.id === look().tiltMode);
+    tiltChips.classList.toggle("off", look().tilt <= 0.001);
+  };
+  for (const m of TILT_MODES) {
+    const b = $("button", "ed-chip", `<span>${esc(t(`edTilt_${m}`))}</span>`) as HTMLButtonElement;
+    b.type = "button";
+    b.dataset.id = m;
+    b.addEventListener("click", () => {
+      snapshot();
+      look().tiltMode = m;
+      if (look().tilt <= 0.001) look().tilt = 0.5;
+      buildSide();
+      commit(true);
+    });
+    tiltChips.append(b);
+  }
+  fr.append(tiltChips);
+  paintTilt();
   // the crop: chosen on the preview
   const cropRow = $("div", "ed-crop-row");
   const cropBtn = $("button", "ed-btn line", `${svg("area", 14)}<span>${esc(t("edCrop"))}</span>`) as HTMLButtonElement;
@@ -1306,7 +1571,6 @@ function buildSide(): void {
   toggle(cu, t("edClickBounce"), () => look().clickBounce, (v) => (look().clickBounce = v));
   toggle(cu, t("edCursorHide"), () => look().cursorHide, (v) => (look().cursorHide = v));
   toggle(cu, t("edCursorHalo"), () => look().cursorHalo, (v) => (look().cursorHalo = v));
-  slider(cu, t("edSpotlight"), 0, 1, () => look().spotlight, (v) => (look().spotlight = v), pct, { off: noCursor });
   toggle(cu, t("edKeysShow"), () => look().keysShow, (v) => (look().keysShow = v));
   if (!o.ctx.log.keys?.length) cu.append($("p", "ed-note", esc(t("edKeysNone"))));
   // the zoom
@@ -1390,6 +1654,7 @@ function buildSide(): void {
       });
   });
   if (!cleanable().length) so.append($("p", "ed-note", esc(t("edCleanNone"))));
+  buildMusic();
   buildPauses();
   buildSubs();
   buildCards();
@@ -1419,8 +1684,10 @@ function buildTransport(): void {
   pl.addEventListener("click", play);
   const time = $("span", "ed-time");
   const tool = (icon: string, label: string, keyName: string, f: () => void, disabled = false, cls = ""): HTMLButtonElement => {
-    const b = $("button", `ed-tool ${cls}`, `${svg(icon, 13)}<span>${esc(label)}</span><kbd>${keyName}</kbd>`) as HTMLButtonElement;
-    b.title = label;
+    // undo and redo: the icon only (their words and keys in the tip), so the row fits
+    const bare = cls === "undo" || cls === "redo";
+    const b = $("button", `ed-tool ${cls}${bare ? " bare" : ""}`, bare ? svg(icon, 14) : `${svg(icon, 13)}<span>${esc(label)}</span><kbd>${keyName}</kbd>`) as HTMLButtonElement;
+    b.title = bare ? `${label} (${keyName.replace("CTRL", "Ctrl")})` : label;
     b.type = "button";
     b.disabled = disabled;
     b.addEventListener("click", f);
@@ -1445,6 +1712,7 @@ function buildTransport(): void {
     tool("timer", t("edAddSpeed"), "S", () => addHere("speed")),
     tool("edit", t("edAddNote"), "N", () => addHere("note")),
     tool("mic", voiceRec ? t("edVoiceStop") : t("edAddVoice"), "V", () => void toggleVoice(), false, voiceRec ? "rec" : ""),
+    tool("spot", t("edAddSpot"), "P", addSpotHere),
     tool("cut", t("edAddCut"), "X", addCutHere),
     tool("undo", t("edUndo"), "CTRL+Z", () => undo(true), !undoStack.length, "undo"),
     tool("redo", t("edRedo"), "CTRL+Y", () => undo(false), !redoStack.length, "redo"),
@@ -1511,6 +1779,33 @@ async function toggleVoice(): Promise<void> {
   if (video.paused) play();
 }
 
+/** A spotlight (60 %, 3 s) from the playhead. */
+function addSpotHere(): void {
+  if (!o) return;
+  const tt = video.currentTime;
+  snapshot();
+  const s: Spot = { id: Date.now(), t0: tt, t1: Math.min(dur, tt + 3), amount: 0.6 };
+  if (s.t1 - s.t0 < 0.3) return;
+  P().spots = [...P().spots, s].sort((a, b) => a.t0 - b.t0);
+  sel = { kind: "spot", id: s.id };
+  buildTimeline();
+  commit();
+  openSpot(s);
+}
+
+/** A spotlight's strength and its removal. */
+function openSpot(s: Spot): void {
+  popZoom.innerHTML = `<span class="micro">${esc(t("edSpotPop"))}</span><span class="ed-note">${esc(t("edSpotNote"))}</span>`;
+  slider(popZoom, t("edSpotAmount"), 0.1, 1, () => s.amount, (v) => {
+    s.amount = v;
+    paintTimeline();
+  }, (v) => `${Math.round(v * 100)}%`, { look: false });
+  const actions = $("div", "ed-pop-actions");
+  actions.append(deleteButton("spot", s.id));
+  popZoom.append(actions);
+  placePop(popZoom, tlInner.querySelector(".ed-block.spot.sel") ?? tlInner);
+}
+
 /** A speed (2×, 3 s) or a note (a text, 3 s, by the cursor) from the playhead. */
 function addHere(kind: "speed" | "note"): void {
   if (!o) return;
@@ -1552,9 +1847,9 @@ function addCutHere(): void {
 
 // ---------------------------------------------------------------- the timeline
 
-const ROWS = { ruler: [0, 26], video: [28, 48], zoom: [80, 30], speed: [114, 30], cut: [148, 30], note: [182, 30], voice: [216, 30] } as const;
-const KINDS: Kind[] = ["zoom", "speed", "cut", "note", "voice"];
-const itemsOf = (kind: Kind): Item[] => (kind === "zoom" ? P().zooms : kind === "cut" ? P().cuts : kind === "speed" ? P().speeds : kind === "note" ? P().notes : P().voices);
+const ROWS = { ruler: [0, 26], video: [28, 44], zoom: [76, 26], speed: [104, 26], cut: [132, 26], note: [160, 26], spot: [188, 26], voice: [216, 26] } as const;
+const KINDS: Kind[] = ["zoom", "speed", "cut", "note", "spot", "voice"];
+const itemsOf = (kind: Kind): Item[] => (kind === "zoom" ? P().zooms : kind === "cut" ? P().cuts : kind === "speed" ? P().speeds : kind === "note" ? P().notes : kind === "spot" ? P().spots : P().voices);
 
 function xOf(tt: number): number {
   return (tt / Math.max(0.001, dur)) * tlInner.clientWidth;
@@ -1594,7 +1889,7 @@ function buildTimeline(): void {
   const vt = track(ROWS.video, "", "video");
   vt.append($("div", "ed-thumbs"));
   vt.addEventListener("pointerdown", (e) => scrub(e, vt));
-  const names: Record<Kind, string> = { zoom: t("edTrackZoom"), speed: t("edTrackSpeed"), cut: t("edTrackCut"), note: t("edTrackNote"), voice: t("edTrackVoice") };
+  const names: Record<Kind, string> = { zoom: t("edTrackZoom"), speed: t("edTrackSpeed"), cut: t("edTrackCut"), note: t("edTrackNote"), spot: t("edTrackSpot"), voice: t("edTrackVoice") };
   for (const kind of KINDS) {
     const el = track(ROWS[kind], names[kind], kind);
     el.addEventListener("pointerdown", (e) => {
@@ -1675,6 +1970,7 @@ function blockLabel(kind: Kind, it: Item): string {
   }
   if (kind === "speed") return `${svg("timer", 11)}<span>${n1((it as Speed).rate)}×</span>`;
   if (kind === "voice") return `${svg("mic", 11)}<span>${(it.t1 - it.t0).toFixed(1).replace(".", ",")}</span>`;
+  if (kind === "spot") return `${svg("spot", 11)}<span>${Math.round((it as Spot).amount * 100)}%</span>`;
   if (kind === "note") {
     const n = it as Note;
     const what = n.kind === "text" ? n.text.trim() || "…" : n.kind === "arrow" ? t("edNoteArrow") : n.kind === "blur" ? t("edNoteBlur") : t("edNoteBox");
@@ -1702,6 +1998,9 @@ function newBlock(e: PointerEvent, kind: Kind): void {
     } else if (kind === "speed") {
       const old = P().speeds.find((s) => s.id === id);
       P().speeds = [...P().speeds.filter((s) => s.id !== id), { id, t0: a, t1: b, rate: old?.rate ?? 2 }].sort((x, y) => x.t0 - y.t0);
+    } else if (kind === "spot") {
+      const old = P().spots.find((s) => s.id === id);
+      P().spots = [...P().spots.filter((s) => s.id !== id), { id, t0: a, t1: b, amount: old?.amount ?? 0.6 }].sort((x, y) => x.t0 - y.t0);
     } else {
       const old = P().notes.find((n) => n.id === id);
       if (old) {
@@ -1724,12 +2023,14 @@ function newBlock(e: PointerEvent, kind: Kind): void {
     if (kind === "cut") P().cuts = normalizeCuts(P().cuts, dur);
     else if (kind === "zoom") P().zooms = P().zooms.filter((z) => z.t1 - z.t0 >= 0.3);
     else if (kind === "speed") P().speeds = normalizeSpeeds(P().speeds, dur);
+    else if (kind === "spot") P().spots = P().spots.filter((s) => s.t1 - s.t0 >= 0.3);
     else P().notes = P().notes.filter((n) => n.t1 - n.t0 >= 0.2);
     const made = itemsOf(kind).find((x) => x.id === id);
     sel = kind !== "cut" && made ? { kind, id } : null;
     paintTimeline();
     commit();
     if (made && kind === "speed") openSpeed(made as Speed);
+    if (made && kind === "spot") openSpot(made as Spot);
     if (made && kind === "note") openNote(made as Note);
   };
   window.addEventListener("pointermove", mv);
@@ -1774,6 +2075,7 @@ function dragBlock(e: PointerEvent, el: HTMLElement, kind: Kind, it: Item): void
       else if (kind === "speed") P().speeds = normalizeSpeeds(P().speeds, dur);
       else if (kind === "note") P().notes.sort((a, c) => a.t0 - c.t0);
       else if (kind === "voice") P().voices.sort((a, c) => a.t0 - c.t0);
+      else if (kind === "spot") P().spots.sort((a, c) => a.t0 - c.t0);
       else P().zooms.sort((a, c) => a.t0 - c.t0);
       paintTimeline();
       commit();
@@ -1785,6 +2087,7 @@ function dragBlock(e: PointerEvent, el: HTMLElement, kind: Kind, it: Item): void
     else if (kind === "speed") openSpeed(it as Speed);
     else if (kind === "note") openNote(it as Note);
     else if (kind === "voice") openVoice(it as Voice);
+    else if (kind === "spot") openSpot(it as Spot);
     else openCut(it as Cut);
   };
   document.body.style.cursor = edge === "m" ? "grabbing" : "ew-resize";
@@ -1948,6 +2251,23 @@ function openZoom(k: Zoom): void {
 
 function openCut(c: Cut): void {
   popZoom.innerHTML = `<span class="micro">${esc(t("edCutPop"))}</span><p class="ed-note">${fmt(c.t0)} – ${fmt(c.t1)}</p>`;
+  // the transition at this join: the look's own, or another
+  popZoom.append($("span", "micro", esc(t("edTransHere"))));
+  const tc = $("div", "ed-chips ed-trans-chips");
+  const items: Array<[TransKind | "", string]> = [["", t("edTransAsAll")], ...TRANS_KINDS.map((k) => [k, t(`edTrans_${k}`)] as [TransKind, string])];
+  for (const [k, label] of items) {
+    const b = $("button", `ed-chip${(c.trans ?? "") === k ? " on" : ""}`, `<span>${esc(label)}</span>`) as HTMLButtonElement;
+    b.type = "button";
+    b.addEventListener("click", () => {
+      snapshot();
+      if (k) c.trans = k;
+      else delete c.trans;
+      commit();
+      openCut(c);
+    });
+    tc.append(b);
+  }
+  popZoom.append(tc);
   const actions = $("div", "ed-pop-actions");
   const back = $("button", "ed-btn line", `${svg("undo", 14)}<span>${esc(t("edRestore"))}</span>`) as HTMLButtonElement;
   back.type = "button";
@@ -1972,6 +2292,7 @@ function deleteSelected(): void {
   else if (sel.kind === "speed") P().speeds = P().speeds.filter((s) => s.id !== id);
   else if (sel.kind === "note") P().notes = P().notes.filter((n) => n.id !== id);
   else if (sel.kind === "voice") P().voices = P().voices.filter((v) => v.id !== id);
+  else if (sel.kind === "spot") P().spots = P().spots.filter((s) => s.id !== id);
   else P().cuts = P().cuts.filter((c) => c.id !== id);
   paintTime();
   sel = null;
@@ -2175,6 +2496,7 @@ function keys(e: KeyboardEvent): void {
   else if (e.code === "KeyS") addHere("speed");
   else if (e.code === "KeyV") void toggleVoice();
   else if (e.code === "KeyN") addHere("note");
+  else if (e.code === "KeyP") addSpotHere();
   else if (e.key === "Delete" || e.key === "Backspace") deleteSelected();
   else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
     e.preventDefault();

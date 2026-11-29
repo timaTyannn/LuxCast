@@ -20,6 +20,7 @@
     "allow-export-chunk",
     "allow-export-gif-frame",
     "allow-export-finish",
-    "allow-export-cancel"
+    "allow-export-cancel",
+    "allow-music-save"
   ]
 }

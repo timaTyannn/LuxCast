@@ -74,7 +74,13 @@ export interface Cut {
   id: number;
   t0: number;
   t1: number;
+  /** The transition at this join, when not the look's own. */
+  trans?: TransKind;
 }
+
+/** How one piece goes into the next where something was cut out. */
+export type TransKind = "none" | "fade" | "zoom" | "slide" | "blur" | "flash";
+export const TRANS_KINDS: TransKind[] = ["none", "fade", "zoom", "slide", "blur", "flash"];
 
 /** A stretch of the recording played faster or slower (recording seconds). */
 export interface Speed {
@@ -160,8 +166,17 @@ export interface Area {
 export interface Look {
   /** `color:<id>` | `gradient:<id>` | `mesh:<id>` | `live:<id>` | `image:<library name>` */
   bg: string;
+  /** Which way the 3D tilt turns the frame (TILT_MODES); «follow»: toward the cursor. */
+  tiltMode: TiltMode;
   /** How fast a live background moves: 0 (still) … 1. */
   bgMotion: number;
+  /** The transition at every join (a cut's own one wins) and how long it takes, s. */
+  trans: TransKind;
+  transDur: number;
+  /** The background's colours changed by hand: hex without «#», comma-separated, in the order
+   *  colorsOf gives (a live one: base and four; a mesh: base and four; a gradient: two; a colour: one);
+   *  empty: the background's own. */
+  bgColors: string;
   /** The recording's colour filter (FILTERS) and how much of it: 0 … 1. */
   filter: string;
   filterAmount: number;
@@ -200,8 +215,6 @@ export interface Look {
   keysShow: boolean;
   /** A soft apricot circle under the cursor. */
   cursorHalo: boolean;
-  /** The rest of the picture dimmed around the cursor: 0 (off) … 1. */
-  spotlight: number;
 }
 
 export interface Project {
@@ -223,11 +236,89 @@ export interface Project {
   outro: Card | null;
   /** The microphone and the narration played from their cleaned (denoised) files. */
   clean: boolean;
+  /** Where the spotlight dims the rest of the picture around the cursor (recording time). */
+  spots: Spot[];
+  /** Music under the whole video (title cards too). */
+  music: Music | null;
+}
+
+/** The music: a file in the recording's folder and how it plays under the video. */
+export interface Music {
+  file: string;
+  name: string;
+  /** Its length, s. */
+  dur: number;
+  /** 0 … 1 */
+  volume: number;
+  /** How much quieter while someone speaks: 0 … 0.9. */
+  duck: number;
+  fadeIn: number;
+  fadeOut: number;
+  /** Seconds into the music where the video starts. */
+  offset: number;
+}
+
+export function musicOf(raw: unknown): Music | null {
+  const r = (raw && typeof raw === "object" ? raw : null) as Record<string, unknown> | null;
+  if (!r || typeof r.file !== "string" || !/^music-\d{1,20}\.wav$/.test(r.file)) return null;
+  return {
+    file: r.file,
+    name: typeof r.name === "string" ? r.name.slice(0, 80) : "",
+    dur: num(r.dur, 0, 0, 36_000),
+    volume: num(r.volume, 0.35, 0, 1),
+    duck: num(r.duck, 0.6, 0, 0.9),
+    fadeIn: num(r.fadeIn, 1, 0, 10),
+    fadeOut: num(r.fadeOut, 2.5, 0, 15),
+    offset: num(r.offset, 0, 0, 36_000),
+  };
+}
+
+/** The music's loudness at video moment `vt` of `total` s, before ducking: its volume through the fades. */
+export function musicGain(m: Music, vt: number, total: number): number {
+  let g = m.volume;
+  if (m.fadeIn > 0) g *= Math.min(1, Math.max(0, vt / m.fadeIn));
+  if (m.fadeOut > 0) g *= Math.min(1, Math.max(0, (total - vt) / m.fadeOut));
+  return g;
+}
+
+/** A stretch with the spotlight on: the rest of the picture dimmed by `amount` (0.1 … 1). */
+export interface Spot {
+  id: number;
+  t0: number;
+  t1: number;
+  amount: number;
+}
+
+/** The spotlight's strength at `t` (recording s): its stretch's, faded in and out over 0.25 s. */
+export function spotAt(spots: Spot[], t: number): number {
+  let a = 0;
+  for (const s of spots) {
+    if (t < s.t0 || t > s.t1) continue;
+    a = Math.max(a, s.amount * Math.min(1, (t - s.t0) / 0.25, (s.t1 - t) / 0.25));
+  }
+  return a;
+}
+
+/** Spots from anything saved; an old look's spotlight (a slider for the whole video) becomes one spot. */
+export function spotsOf(raw: unknown, oldLook: unknown, dur: number): Spot[] {
+  if (Array.isArray(raw)) {
+    return (raw as Spot[])
+      .filter((s) => s && Number.isFinite(s.t0) && Number.isFinite(s.t1) && s.t1 > s.t0)
+      .map((s, i) => ({ id: Number.isFinite(s.id) ? s.id : i + 1, t0: clamp(s.t0, 0, dur), t1: clamp(s.t1, 0, dur), amount: num(s.amount, 0.6, 0.1, 1) }))
+      .filter((s) => s.t1 - s.t0 >= 0.2)
+      .sort((a, b) => a.t0 - b.t0);
+  }
+  const old = (oldLook && typeof oldLook === "object" ? (oldLook as Record<string, unknown>).spotlight : 0) as number;
+  return typeof old === "number" && old > 0.01 ? [{ id: 1, t0: 0, t1: dur, amount: clamp(old, 0.1, 1) }] : [];
 }
 
 export const DEFAULT_LOOK: Look = {
   bg: "mesh:aurora",
   bgMotion: 0.4,
+  trans: "none",
+  transDur: 0.5,
+  bgColors: "",
+  tiltMode: "right",
   filter: "none",
   filterAmount: 1,
   padding: 0.08,
@@ -252,11 +343,10 @@ export const DEFAULT_LOOK: Look = {
   subPos: "bottom",
   keysShow: true,
   cursorHalo: false,
-  spotlight: 0,
 };
 
 /** The look's keys the settings keep as «the last style» (simple values only). */
-export const STYLE_KEYS: Array<keyof Look> = ["bg", "padding", "radius", "shadow", "cursorSize", "cursorSmooth", "cursorShow", "cursorHide", "clickRing", "clickBounce", "zoomDepth", "aspect", "motionBlur", "camShow", "camCorner", "camSize", "camRound", "tilt", "subShow", "subSize", "subPos", "keysShow", "cursorHalo", "spotlight", "bgMotion", "filter", "filterAmount"];
+export const STYLE_KEYS: Array<keyof Look> = ["bg", "padding", "radius", "shadow", "cursorSize", "cursorSmooth", "cursorShow", "cursorHide", "clickRing", "clickBounce", "zoomDepth", "aspect", "motionBlur", "camShow", "camCorner", "camSize", "camRound", "tilt", "subShow", "subSize", "subPos", "keysShow", "cursorHalo", "bgMotion", "bgColors", "filter", "filterAmount", "tiltMode", "trans", "transDur"];
 
 const clamp = (v: number, a: number, b: number): number => Math.min(Math.max(v, a), b);
 const num = (v: unknown, d: number, a: number, b: number): number => (typeof v === "number" && Number.isFinite(v) ? clamp(v, a, b) : d);
@@ -271,6 +361,10 @@ export function lookOf(raw: unknown): Look {
   return {
     bg,
     bgMotion: num(r.bgMotion, d.bgMotion, 0, 1),
+    trans: TRANS_KINDS.includes(r.trans as TransKind) ? (r.trans as TransKind) : d.trans,
+    transDur: num(r.transDur, d.transDur, 0.2, 1.5),
+    tiltMode: TILT_MODES.includes(r.tiltMode as TiltMode) ? (r.tiltMode as TiltMode) : d.tiltMode,
+    bgColors: typeof r.bgColors === "string" && /^[0-9a-f]{6}(,[0-9a-f]{6}){0,4}$/i.test(r.bgColors) ? r.bgColors.toLowerCase() : "",
     filter: typeof r.filter === "string" && FILTERS.some((f) => f.id === r.filter) ? r.filter : d.filter,
     filterAmount: num(r.filterAmount, d.filterAmount, 0, 1),
     padding: num(r.padding, d.padding, 0, 0.2),
@@ -295,7 +389,6 @@ export function lookOf(raw: unknown): Look {
     subPos: r.subPos === "top" ? "top" : "bottom",
     keysShow: bool(r.keysShow, d.keysShow),
     cursorHalo: bool(r.cursorHalo, d.cursorHalo),
-    spotlight: num(r.spotlight, d.spotlight, 0, 1),
   };
 }
 
@@ -570,6 +663,8 @@ export function projectOf(raw: unknown, meta: Meta, style: unknown): Project {
           .map((v, i) => ({ id: Number.isFinite(v.id) ? v.id : i + 1, t0: clamp(v.t0, 0, dur), t1: clamp(v.t1, 0, dur + 3600), file: v.file }))
       : [],
     clean: !!r?.clean,
+    spots: spotsOf(r?.spots, r?.look, dur),
+    music: musicOf(r?.music),
     intro: cardOf(r?.intro),
     outro: cardOf(r?.outro),
     subtitles: Array.isArray(r?.subtitles)
@@ -585,7 +680,7 @@ export function projectOf(raw: unknown, meta: Meta, style: unknown): Project {
 /** Cuts sorted, inside the recording, joined where they touch; at least 0.05 s each. */
 export function normalizeCuts(cuts: Cut[], dur: number): Cut[] {
   const s = cuts
-    .map((c) => ({ id: c.id, t0: clamp(Math.min(c.t0, c.t1), 0, dur), t1: clamp(Math.max(c.t0, c.t1), 0, dur) }))
+    .map((c) => ({ id: c.id, t0: clamp(Math.min(c.t0, c.t1), 0, dur), t1: clamp(Math.max(c.t0, c.t1), 0, dur), ...(c.trans && TRANS_KINDS.includes(c.trans) ? { trans: c.trans } : {}) }))
     .filter((c) => c.t1 - c.t0 >= 0.05)
     .sort((a, b) => a.t0 - b.t0);
   const out: Cut[] = [];
@@ -658,6 +753,23 @@ export function toVideo(t: number, cuts: Cut[], dur: number, speeds: Speed[] = [
 /** The cut a recording moment is in, if any. */
 export function cutAt(t: number, cuts: Cut[]): Cut | null {
   return cuts.find((c) => t >= c.t0 && t < c.t1) ?? null;
+}
+
+/**
+ * The transition playing at recording moment `t`: the piece after a cut comes in over `look.transDur`
+ * from the last frame before the cut (`aT`, held). `kind` is its index in TRANS_KINDS; `p` 0 … 1.
+ */
+export function transAt(t: number, p: { cuts: Cut[]; speeds: Speed[]; look: Look }, dur: number): { kind: number; p: number; aT: number } | null {
+  const d = p.look.transDur;
+  for (const c of p.cuts) {
+    // a cut at the very start or end joins nothing
+    if (c.t0 <= 0.001 || c.t1 >= dur - 0.001 || t < c.t1 || t > c.t1 + d * 4) continue;
+    const kind = TRANS_KINDS.indexOf(c.trans ?? p.look.trans);
+    if (kind <= 0) continue;
+    const local = toVideo(t, p.cuts, dur, p.speeds) - toVideo(c.t1, p.cuts, dur, p.speeds);
+    if (local >= 0 && local < d) return { kind, p: local / d, aT: Math.max(0, c.t0 - 0.02) };
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------- auto-zoom (after OpenScreen)
@@ -1082,13 +1194,13 @@ export function apply3(m: Mat3, u: number, v: number): Pt {
  * level one, the right side going away), in perspective, then fitted back inside the frame's place.
  * Order: top left, top right, bottom right, bottom left.
  */
-export function tiltQuad(fr: { x: number; y: number; w: number; h: number }, tilt: number): [Pt, Pt, Pt, Pt] {
+export function tiltQuad(fr: { x: number; y: number; w: number; h: number }, tilt: number, yawDeg = 22, pitchDeg = 9): [Pt, Pt, Pt, Pt] {
   const corners: Array<[number, number]> = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
   const cx = fr.x + fr.w / 2;
   const cy = fr.y + fr.h / 2;
-  if (tilt <= 0.001) return corners.map(([u, v]) => [cx + u * fr.w, cy + v * fr.h]) as [Pt, Pt, Pt, Pt];
-  const ay = (22 * Math.PI * tilt) / 180;
-  const ax = (9 * Math.PI * tilt) / 180;
+  if (tilt <= 0.001 || (Math.abs(yawDeg) < 0.01 && Math.abs(pitchDeg) < 0.01)) return corners.map(([u, v]) => [cx + u * fr.w, cy + v * fr.h]) as [Pt, Pt, Pt, Pt];
+  const ay = (yawDeg * Math.PI * tilt) / 180;
+  const ax = (pitchDeg * Math.PI * tilt) / 180;
   const f = 2.2 * Math.max(fr.w, fr.h);
   const pts = corners.map(([u, v]): Pt => {
     const x = u * fr.w;
@@ -1107,6 +1219,22 @@ export function tiltQuad(fr: { x: number; y: number; w: number; h: number }, til
   const mx = (Math.max(...xs) + Math.min(...xs)) / 2;
   const my = (Math.max(...ys) + Math.min(...ys)) / 2;
   return pts.map(([x, y]) => [cx + (x - mx) * fit, cy + (y - my) * fit]) as [Pt, Pt, Pt, Pt];
+}
+
+export type TiltMode = "right" | "left" | "top" | "bottom" | "follow";
+export const TILT_MODES: TiltMode[] = ["right", "left", "top", "bottom", "follow"];
+
+/**
+ * The tilt's turn at full strength, degrees (about the upright axis: + takes the right side away; about
+ * the level one: + takes the bottom away). «follow»: the side the cursor is on comes nearer (`at`: the
+ * cursor in the shown area, 0 … 1; flat without it).
+ */
+export function tiltAngles(mode: TiltMode, at: [number, number] | null = null): [number, number] {
+  if (mode === "left") return [-22, 9];
+  if (mode === "top") return [0, -16];
+  if (mode === "bottom") return [0, 16];
+  if (mode === "follow") return at ? [-(at[0] - 0.5) * 2 * 20, -(at[1] - 0.5) * 2 * 12] : [0, 0];
+  return [22, 9];
 }
 
 /** Where the recording sits in a W × H frame: inside the padding, in proportion, centred. */

@@ -64,7 +64,7 @@ body.ed-body { margin: 0; width: 100%; height: 100%; overflow: hidden; backgroun
   inset: 0;
   display: grid;
   grid-template-columns: 1fr 380px;
-  grid-template-rows: 48px 1fr 56px 260px;
+  grid-template-rows: 48px 1fr 56px 262px;
   grid-template-areas: "head head" "stage side" "tr tr" "tl tl";
   column-gap: 16px;
   padding: 0 16px 16px;
@@ -84,7 +84,7 @@ body.ed-body { margin: 0; width: 100%; height: 100%; overflow: hidden; backgroun
 .ed-back .ico { width: 12px; height: 8px; }
 .ed-name { max-width: 320px; margin-left: 6px; padding: 0; border: 0; background: none; font: 400 13px var(--text); color: var(--paper); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: text; }
 .ed-name:hover { color: #fff; }
-.ed-name-input { width: 280px; height: 26px; margin-left: 6px; padding: 0 8px; border: 1px solid var(--l2); border-radius: 8px; outline: 0; background: var(--ink0); font: 400 13px var(--text); color: var(--paper); }
+.ed-name-input { width: 280px; height: 26px; margin-left: 6px; padding: 0 8px; border: 1px solid var(--l2); border-radius: 0; outline: 0; background: var(--ink0); font: 400 13px var(--text); color: var(--paper); }
 .ed-name-input:focus { border-color: var(--ash); }
 .ed-meta { display: flex; align-items: center; gap: 10px; margin-left: 6px; padding-left: 12px; border-left: 1px solid var(--l1); font-size: 11px; color: var(--ash); white-space: nowrap; }
 .ed-meta b { font: 400 11px var(--mono); letter-spacing: 0.04em; }
@@ -106,7 +106,7 @@ body.ed-body { margin: 0; width: 100%; height: 100%; overflow: hidden; backgroun
 .ed-stage { grid-area: stage; position: relative; display: grid; place-items: center; margin-top: 16px; border-radius: 14px; background: var(--ink1); min-height: 0; overflow: hidden; }
 .ed-view { display: block; border-radius: 6px; }
 .ed-view.pick { cursor: crosshair; }
-.ed-tag { position: absolute; display: none; height: 22px; padding: 0 8px; border: 1px solid var(--l2); border-radius: 8px; background: rgba(11, 11, 11, 0.9); font: 400 11px/20px var(--mono); letter-spacing: 0.04em; pointer-events: none; }
+.ed-tag { position: absolute; display: none; height: 22px; padding: 0 8px; border: 1px solid var(--l2); border-radius: 0; background: rgba(11, 11, 11, 0.9); font: 400 11px/20px var(--mono); letter-spacing: 0.04em; pointer-events: none; }
 .ed-tag.on { display: block; }
 .ed-empty { padding: 24px; max-width: 420px; text-align: center; font-size: 13px; line-height: 19px; color: var(--ash); }
 
@@ -123,9 +123,9 @@ body.ed-body { margin: 0; width: 100%; height: 100%; overflow: hidden; backgroun
 .ed-seg:disabled { opacity: 0.35; cursor: default; }
 .ed-segs.arrows .ed-seg { font-size: 16px; line-height: 1; }
 .ed-swatches { display: grid; grid-template-columns: repeat(auto-fill, 38px); gap: 8px; padding: 2px; }
-.ed-swatch { position: relative; width: 38px; height: 38px; padding: 0; border: 0; border-radius: 10px; background-size: cover; background-position: center; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(237, 232, 225, 0.1); }
-.ed-swatch:hover::after { content: ""; position: absolute; inset: -3px; border: 1px solid var(--l2); border-radius: 13px; }
-.ed-swatch.on::after { content: ""; position: absolute; inset: -3px; border: 1.5px solid var(--paper); border-radius: 13px; }
+.ed-swatch { position: relative; width: 38px; height: 38px; padding: 0; border: 0; border-radius: 0; background-size: cover; background-position: center; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(237, 232, 225, 0.1); }
+.ed-swatch:hover::after { content: ""; position: absolute; inset: -3px; border: 1px solid var(--l2); border-radius: 0; }
+.ed-swatch.on::after { content: ""; position: absolute; inset: -3px; border: 1.5px solid var(--paper); border-radius: 0; }
 .ed-swatch.plus { display: grid; place-items: center; border: 1px dashed var(--l2); background: none; color: var(--ash); box-shadow: none; }
 .ed-swatch.plus:hover { border-color: var(--ash); color: var(--paper); }
 .ed-swatch.plus:hover::after { display: none; }
@@ -135,8 +135,8 @@ body.ed-body { margin: 0; width: 100%; height: 100%; overflow: hidden; backgroun
 .ed-row .lbl { width: 118px; flex: none; font-size: 13px; }
 .ed-row.off { opacity: 0.4; pointer-events: none; }
 .ed-slider { position: relative; flex: 1; height: 16px; cursor: pointer; touch-action: none; }
-.ed-slider::before { content: ""; position: absolute; left: 0; right: 0; top: 6.5px; height: 3px; border-radius: 2px; background: var(--l2); }
-.ed-slider i { position: absolute; left: 0; top: 6.5px; height: 3px; border-radius: 2px; background: var(--paper); }
+.ed-slider::before { content: ""; position: absolute; left: 0; right: 0; top: 6.5px; height: 3px; border-radius: 0; background: var(--l2); }
+.ed-slider i { position: absolute; left: 0; top: 6.5px; height: 3px; border-radius: 0; background: var(--paper); }
 .ed-slider b { position: absolute; top: 2px; width: 2px; height: 12px; margin-left: -1px; background: var(--paper); box-shadow: 0 0 0 3px var(--ink1); }
 .ed-val { width: 48px; flex: none; text-align: right; font: 400 12px var(--mono); }
 /* a check: the main window's square box, paper inside when on */
@@ -159,6 +159,8 @@ body.ed-body { margin: 0; width: 100%; height: 100%; overflow: hidden; backgroun
 .ed-tr .grow { flex: 1; }
 .ed-tool { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 6px 0 12px; border: 1px solid var(--l1); background: none; font-size: 12px; color: var(--paper); cursor: pointer; white-space: nowrap; transition: border-color 120ms linear; }
 .ed-tool:hover { border-color: var(--l2); }
+.ed-tool.bare { width: 32px; padding: 0; justify-content: center; }
+.ed-tool.bare .ico { width: 14px; height: 14px; }
 .ed-tool:disabled { opacity: 0.35; cursor: default; }
 .ed-tool .ico { width: 13px; height: 13px; }
 .ed-tool kbd { margin-left: 2px; }
@@ -179,22 +181,23 @@ body.ed-body { margin: 0; width: 100%; height: 100%; overflow: hidden; backgroun
 .ed-ruler { position: absolute; left: 0; right: 0; top: 0; height: 28px; cursor: pointer; }
 .ed-ruler span { position: absolute; top: 9px; transform: translateX(-50%); font: 400 10px var(--mono); color: var(--ash); white-space: nowrap; pointer-events: none; }
 .ed-ruler i { position: absolute; bottom: 0; width: 1px; height: 6px; background: var(--l2); pointer-events: none; }
-.ed-track { position: absolute; left: 0; right: 0; border-radius: 8px; background: var(--ink2); }
+.ed-track { position: absolute; left: 0; right: 0; border-radius: 0; background: var(--ink2); }
 .ed-track .tname { position: absolute; left: 8px; top: 50%; transform: translateY(-50%); font-size: 10px; letter-spacing: 0.12em; color: var(--l2); pointer-events: none; text-transform: uppercase; }
-.ed-thumbs { position: absolute; inset: 0; border-radius: 8px; overflow: hidden; display: flex; opacity: 0.85; }
+.ed-thumbs { position: absolute; inset: 0; border-radius: 0; overflow: hidden; display: flex; opacity: 0.85; }
 .ed-thumbs img { height: 100%; flex: 1; min-width: 0; object-fit: cover; }
 .ed-shade { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(135deg, rgba(11, 11, 11, 0.85) 0 6px, rgba(11, 11, 11, 0.6) 6px 12px); pointer-events: none; }
-.ed-block { position: absolute; top: 4px; bottom: 4px; display: flex; align-items: center; gap: 6px; padding: 0 10px; box-sizing: border-box; border-radius: 6px; font: 400 11px var(--mono); white-space: nowrap; overflow: hidden; cursor: grab; touch-action: none; }
+.ed-block { position: absolute; top: 4px; bottom: 4px; display: flex; align-items: center; gap: 6px; padding: 0 10px; box-sizing: border-box; border-radius: 0; font: 400 11px var(--mono); white-space: nowrap; overflow: hidden; cursor: grab; touch-action: none; }
 .ed-block.zoom { background: var(--ink3); border: 1px solid var(--l2); color: var(--paper); }
 .ed-block.zoom.auto { border-style: dashed; }
 .ed-block.cut { background: rgba(226, 87, 76, 0.16); border: 1px solid rgba(226, 87, 76, 0.55); color: var(--paper); }
 .ed-block.speed { background: rgba(224, 157, 105, 0.16); border: 1px solid rgba(224, 157, 105, 0.6); color: var(--paper); }
+.ed-block.spot { background: rgba(237, 232, 225, 0.08); border: 1px solid rgba(237, 232, 225, 0.35); color: var(--paper); }
 .ed-block.voice { background: rgba(157, 191, 138, 0.14); border: 1px solid rgba(157, 191, 138, 0.55); color: var(--paper); }
 .ed-tool.rec { border-color: var(--red); color: var(--red); }
 .ed-tool.rec kbd { --kc: var(--red); --kc-hot: #ff8a80; }
 .ed-block.note { background: var(--ink3); border: 1px solid var(--l2); color: var(--paper); font-family: var(--text); }
 .ed-block.note span { overflow: hidden; text-overflow: ellipsis; }
-.ed-block .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(11, 11, 11, 0.4); }
+.ed-block .dot { flex: none; width: 8px; height: 8px; border-radius: 0; box-shadow: inset 0 0 0 1px rgba(11, 11, 11, 0.4); }
 .ed-block.sel { border-color: var(--paper); border-style: solid; }
 .ed-block .ico { width: 11px; height: 11px; }
 .ed-block::before,
@@ -209,13 +212,13 @@ body.ed-body { margin: 0; width: 100%; height: 100%; overflow: hidden; backgroun
 /* the crop: the whole recording on the preview, the rectangle with its handles, the rest dimmed */
 .ed-crop { display: none; }
 .ed-crop.on { display: block; position: absolute; inset: 0; z-index: 3; }
-.ed-crop-frame { position: absolute; overflow: hidden; border-radius: 6px; }
+.ed-crop-frame { position: absolute; overflow: hidden; border-radius: 0; }
 .ed-crop-box { position: absolute; box-sizing: border-box; border: 1.5px solid var(--paper); box-shadow: 0 0 0 9999px rgba(11, 11, 11, 0.62); cursor: move; touch-action: none; }
 .ed-crop-box::before,
 .ed-crop-box::after { content: ""; position: absolute; pointer-events: none; border: 0 solid rgba(237, 232, 225, 0.28); }
 .ed-crop-box::before { left: 33.33%; right: 33.33%; top: 0; bottom: 0; border-width: 0 1px; }
 .ed-crop-box::after { top: 33.33%; bottom: 33.33%; left: 0; right: 0; border-width: 1px 0; }
-.ed-crop-size { position: absolute; left: 8px; top: 8px; z-index: 1; height: 22px; padding: 0 8px; border-radius: 8px; background: rgba(11, 11, 11, 0.85); font: 400 11px/22px var(--mono); letter-spacing: 0.04em; pointer-events: none; white-space: nowrap; }
+.ed-crop-size { position: absolute; left: 8px; top: 8px; z-index: 1; height: 22px; padding: 0 8px; border-radius: 0; background: rgba(11, 11, 11, 0.85); font: 400 11px/22px var(--mono); letter-spacing: 0.04em; pointer-events: none; white-space: nowrap; }
 .ed-crop-box i { position: absolute; z-index: 2; width: 14px; height: 14px; margin: -7px 0 0 -7px; box-sizing: border-box; border: 1.5px solid var(--ink0); background: var(--paper); }
 .ed-crop-box i[data-e="nw"] { left: 0; top: 0; cursor: nwse-resize; }
 .ed-crop-box i[data-e="n"] { left: 50%; top: 0; cursor: ns-resize; }
@@ -231,7 +234,7 @@ body.ed-body { margin: 0; width: 100%; height: 100%; overflow: hidden; backgroun
 .ed-sub-t { flex: none; width: 54px; padding: 0; border: 0; background: none; font: 400 11px var(--mono); color: var(--ash); text-align: left; cursor: pointer; }
 .ed-sub-t:hover { color: var(--paper); }
 .ed-sub-text { height: 28px; margin: 0; font-size: 12px; }
-.ed-sub-x { display: grid; place-items: center; flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--ash); cursor: pointer; }
+.ed-sub-x { display: grid; place-items: center; flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 0; background: none; color: var(--ash); cursor: pointer; }
 .ed-sub-x:hover { background: var(--ink3); color: var(--paper); }
 .ed-sub-x .ico { width: 8px; height: 8px; }
 .ed-link.inline { display: inline; margin: 0; font-size: 11px; }
@@ -239,14 +242,26 @@ body.ed-body { margin: 0; width: 100%; height: 100%; overflow: hidden; backgroun
 .ed-card .ed-input { margin: 0; }
 .ed-note.ed-strong { color: var(--paper); font-size: 12px; margin-top: 6px; }
 .ed-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.ed-chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid var(--l2); border-radius: 14px; background: none; font-size: 12px; color: var(--paper); cursor: pointer; white-space: nowrap; transition: border-color 120ms linear; }
+.ed-chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid var(--l2); border-radius: 0; background: none; font-size: 12px; color: var(--paper); cursor: pointer; white-space: nowrap; transition: border-color 120ms linear; }
 .ed-chip:hover { border-color: var(--ash); }
 .ed-chip.on { border-color: var(--paper); background: var(--paper); color: var(--ink0); }
 .ed-row.ed-gap { margin-top: 10px; }
+.ed-trans-chips { max-width: 300px; margin: 6px 0 4px; }
+.ed-music-now { display: flex; align-items: center; gap: 8px; min-height: 30px; margin-bottom: 4px; font-size: 13px; }
+.ed-music-now .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ed-music-now .du { font: 400 11px var(--mono); color: var(--ash); }
+.ed-music-now .ed-link { align-self: center; margin: 0; }
+.ed-gap-top { margin-top: 8px; }
+.ed-chips.off { opacity: 0.55; }
+.ed-bgcolors-list { display: flex; flex: 1; gap: 6px; }
+.ed-colorpick { width: 26px; height: 26px; padding: 0; border: 1px solid var(--l2); border-radius: 0; background: none; cursor: pointer; }
+.ed-colorpick:hover { border-color: var(--ash); }
+.ed-colorpick::-webkit-color-swatch-wrapper { padding: 2px; }
+.ed-colorpick::-webkit-color-swatch { border: 0; border-radius: 0; }
 .ed-chip.add { border-style: dashed; color: var(--ash); }
 .ed-chip.add:hover { color: var(--paper); }
 .ed-chip .ico { width: 10px; height: 10px; }
-.ed-chip-x { display: grid; place-items: center; width: 16px; height: 16px; margin-right: -4px; border-radius: 50%; color: var(--ash); }
+.ed-chip-x { display: grid; place-items: center; width: 16px; height: 16px; margin-right: -4px; border-radius: 0; color: var(--ash); }
 .ed-chip-x:hover { background: var(--ink3); color: var(--paper); }
 .ed-chip-x .ico { width: 8px; height: 8px; }
 .ed-chip-input { width: 180px; height: 28px; margin: 0; }
@@ -262,15 +277,15 @@ body.ed-body { margin: 0; width: 100%; height: 100%; overflow: hidden; backgroun
 .ed-pop .ed-segs { margin-bottom: 12px; }
 .ed-pop .ed-toggle { margin-bottom: 4px; }
 .ed-pop-zoom { width: 320px; }
-.ed-input { display: block; width: 100%; height: 32px; margin: 0 0 10px; padding: 0 10px; box-sizing: border-box; border: 1px solid var(--l2); border-radius: 8px; outline: 0; background: var(--ink1); font: 400 13px var(--text); color: var(--paper); user-select: text; }
+.ed-input { display: block; width: 100%; height: 32px; margin: 0 0 10px; padding: 0 10px; box-sizing: border-box; border: 1px solid var(--l2); border-radius: 0; outline: 0; background: var(--ink1); font: 400 13px var(--text); color: var(--paper); user-select: text; }
 .ed-input:focus { border-color: var(--ash); }
 .ed-colors { display: flex; gap: 8px; margin: 0 0 10px; }
-.ed-color { position: relative; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 50%; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(237, 232, 225, 0.25); }
-.ed-color.on::after { content: ""; position: absolute; inset: -4px; border: 1.5px solid var(--paper); border-radius: 50%; }
+.ed-color { position: relative; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 0; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(237, 232, 225, 0.25); }
+.ed-color.on::after { content: ""; position: absolute; inset: -4px; border: 1.5px solid var(--paper); border-radius: 0; }
 .ed-pop-export { right: 16px; top: 56px; width: 380px; }
 .ed-pop .ed-row .lbl { width: 90px; }
 .ed-pop-actions { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
-.ed-bar { position: relative; height: 3px; margin: 12px 0 8px; border-radius: 2px; background: var(--l1); overflow: hidden; }
+.ed-bar { position: relative; height: 3px; margin: 12px 0 8px; border-radius: 0; background: var(--l1); overflow: hidden; }
 .ed-bar i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--paper); transition: width 200ms linear; }
 .ed-progress { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--ash); }
 .ed-progress b { font: 400 12px var(--mono); color: var(--paper); }

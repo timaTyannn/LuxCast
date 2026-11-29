@@ -172,7 +172,7 @@ export async function runExport(r: Renderer, ctx: Ctx, id: string, choice: Choic
   const started = performance.now();
   const job = await invoke<{ job: string; path: string }>("export_begin", {
     id,
-    opts: { format: choice.format, w: W, h: H, fps, name: p.name, kept: pieces(p.cuts, dur, p.speeds), system: p.volume.system, mic: p.volume.mic, voices: p.voices.map((v) => ({ file: v.file, at: toVideo(v.t0, p.cuts, dur, p.speeds) })), voice: p.volume.voice, loudness: choice.loudness, srt: choice.srt && p.subtitles.length ? srtOf(p, dur, introF / fps) : null, lead: introF / fps, trail: outroF / fps, clean: p.clean, loop: true },
+    opts: { format: choice.format, w: W, h: H, fps, name: p.name, kept: pieces(p.cuts, dur, p.speeds), system: p.volume.system, mic: p.volume.mic, voices: p.voices.map((v) => ({ file: v.file, at: toVideo(v.t0, p.cuts, dur, p.speeds) })), voice: p.volume.voice, loudness: choice.loudness, srt: choice.srt && p.subtitles.length ? srtOf(p, dur, introF / fps) : null, lead: introF / fps, trail: outroF / fps, clean: p.clean, loop: true, music: p.music ? { file: p.music.file, volume: p.music.volume, duck: p.music.duck, fade_in: p.music.fadeIn, fade_out: p.music.fadeOut, offset: p.music.offset } : null },
   });
   let failed: unknown = null;
   // waits end on the codecs' own events, never on timers (a hidden or minimised window slows timers
@@ -361,6 +361,8 @@ export async function runExport(r: Renderer, ctx: Ctx, id: string, choice: Choic
       }
       if (prev) {
         while (n < pieceEnd) await emit(prev);
+        // the piece's last frame, for a transition into the next one
+        r.holdFrame(prev as VideoFrame, b);
         (prev as VideoFrame).close();
       }
     }

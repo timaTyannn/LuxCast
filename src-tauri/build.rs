@@ -48,6 +48,8 @@ const COMMANDS: &[&str] = &[
     "copy_file",
     "audio_levels",
     "clean_audio",
+    "music_import",
+    "music_save",
     "selftest_report",
     "export_track",
     "export_samples",

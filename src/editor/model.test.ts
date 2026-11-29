@@ -1,6 +1,6 @@
 /** The editor's model (`bun test`). */
 import { describe, expect, test } from "bun:test";
-import { apply3, areaOf, cardOf, filterMatrix, findPauses, IDENTITY_MATRIX, keyAt, keyCaps, srtOf, bounce, invert3, squareToQuad, tiltQuad, camera, clampCam, cropOf, cutAt, noteAlpha, noteOf, normalizeSpeeds, pieces, rateAt, speedOf, DEFAULT_LOOK, followCentres, frameRect, idleFade, keptRanges, lookOf, mix, normalizeCuts, outDuration, outSize, panEase, pathAt, planZooms, projectOf, rampOf, shapeAt, smoothPath, spring, styleOf, toRecording, toVideo, zoomEase, type CursorLog, type Meta, type Zoom } from "./model.ts";
+import { apply3, areaOf, cardOf, filterMatrix, findPauses, IDENTITY_MATRIX, musicGain, musicOf, spotAt, spotsOf, tiltAngles, transAt, keyAt, keyCaps, srtOf, bounce, invert3, squareToQuad, tiltQuad, camera, clampCam, cropOf, cutAt, noteAlpha, noteOf, normalizeSpeeds, pieces, rateAt, speedOf, DEFAULT_LOOK, followCentres, frameRect, idleFade, keptRanges, lookOf, mix, normalizeCuts, outDuration, outSize, panEase, pathAt, planZooms, projectOf, rampOf, shapeAt, smoothPath, spring, styleOf, toRecording, toVideo, zoomEase, type CursorLog, type Meta, type Zoom } from "./model.ts";
 
 const meta: Meta = { id: "1", name: "Запись", created: 0, source: "area", w: 1920, h: 1080, fps: 60, duration_ms: 60_000, system_audio: true, mic: false };
 const log = (clicks: CursorLog["clicks"], moves: CursorLog["moves"] = []): CursorLog => ({ version: 1, w: 1920, h: 1080, moves, clicks, shapes: [[0, 0], [5000, -1], [6000, 1]], kinds: [] });
@@ -154,7 +154,7 @@ describe("the project", () => {
     const l = lookOf({ bg: "image:bg-1.png", padding: 5, aspect: "21:9", cursorShow: "yes" });
     expect([l.bg, l.padding, l.aspect, l.cursorShow]).toEqual(["image:bg-1.png", 0.2, "auto", true]);
     expect(lookOf({ bg: "image:../x" }).bg).toBe(DEFAULT_LOOK.bg);
-    expect(Object.keys(styleOf(DEFAULT_LOOK)).length).toBe(27);
+    expect(Object.keys(styleOf(DEFAULT_LOOK)).length).toBe(30);
   });
   test("a saved project is read back inside the recording", () => {
     const p = projectOf({ name: " Демо ", zooms: [{ id: 1, t0: 1, t1: 99, z: 9, cx: 5000, cy: 10, follow: 1 }, { t0: 5, t1: 5.1 }], cuts: [{ id: 1, t0: 0, t1: 2 }], volume: { system: 3 } }, meta, { radius: 20 });
@@ -356,5 +356,49 @@ describe("filters", () => {
     const l = lookOf({ filter: "film", filterAmount: 0.4, bgMotion: 2, bg: "live:silk" });
     expect([l.filter, l.filterAmount, l.bgMotion, l.bg]).toEqual(["film", 0.4, 1, "live:silk"]);
     expect(lookOf({ filter: "x" }).filter).toBe("none");
+  });
+});
+
+describe("0.7: joins, tilt, spotlight, music", () => {
+  const look = { ...DEFAULT_LOOK, trans: "fade" as const, transDur: 0.5 };
+  test("a transition plays over the first half second after a cut, from the frame before it", () => {
+    const p = { cuts: [{ id: 1, t0: 2, t1: 4 }], speeds: [], look };
+    expect(transAt(3.9, p, 10)).toBeNull();
+    const a = transAt(4.25, p, 10)!;
+    expect(a.kind).toBe(1);
+    expect(a.p).toBeCloseTo(0.5, 6);
+    expect(a.aT).toBeCloseTo(1.98, 6);
+    expect(transAt(4.6, p, 10)).toBeNull();
+    // a cut's own kind wins; «none» there means none
+    expect(transAt(4.25, { ...p, cuts: [{ id: 1, t0: 2, t1: 4, trans: "none" as const }] }, 10)).toBeNull();
+    expect(transAt(4.25, { ...p, cuts: [{ id: 1, t0: 2, t1: 4, trans: "zoom" as const }] }, 10)!.kind).toBe(2);
+    // a cut from the very start joins nothing
+    expect(transAt(4.25, { ...p, cuts: [{ id: 1, t0: 0, t1: 4 }] }, 10)).toBeNull();
+  });
+  test("joined cuts keep their transition", () => {
+    expect(normalizeCuts([{ id: 1, t0: 1, t1: 2, trans: "slide" }], 10)).toEqual([{ id: 1, t0: 1, t1: 2, trans: "slide" }]);
+  });
+  test("tilt directions and the cursor side coming nearer", () => {
+    expect(tiltAngles("right")).toEqual([22, 9]);
+    expect(tiltAngles("left")[0]).toBe(-22);
+    expect(tiltAngles("follow", null)).toEqual([0, 0]);
+    const [yaw, pitch] = tiltAngles("follow", [1, 1]);
+    expect(yaw).toBeLessThan(0);
+    expect(pitch).toBeLessThan(0);
+  });
+  test("the spotlight fades in and out of its stretch; an old look's slider becomes one", () => {
+    const s = [{ id: 1, t0: 1, t1: 3, amount: 0.8 }];
+    expect(spotAt(s, 0.5)).toBe(0);
+    expect(spotAt(s, 1.125)).toBeCloseTo(0.4, 6);
+    expect(spotAt(s, 2)).toBeCloseTo(0.8, 6);
+    expect(spotsOf(undefined, { spotlight: 0.5 }, 10)).toEqual([{ id: 1, t0: 0, t1: 10, amount: 0.5 }]);
+    expect(spotsOf(undefined, {}, 10)).toEqual([]);
+  });
+  test("music: only its own files, volume through the fades", () => {
+    expect(musicOf({ file: "../x.wav" })).toBeNull();
+    const m = musicOf({ file: "music-12.wav", volume: 0.5, fadeIn: 2, fadeOut: 2 })!;
+    expect(musicGain(m, 1, 10)).toBeCloseTo(0.25, 6);
+    expect(musicGain(m, 5, 10)).toBeCloseTo(0.5, 6);
+    expect(musicGain(m, 9.5, 10)).toBeCloseTo(0.125, 6);
   });
 });

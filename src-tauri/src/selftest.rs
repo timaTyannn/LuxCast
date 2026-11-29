@@ -314,6 +314,7 @@ pub fn run(what: String, id: Option<String>) {
             crate::export_gif_frame,
             crate::export_finish,
             crate::export_cancel,
+            crate::music_save,
         ])
         .register_asynchronous_uri_scheme_protocol("luxcast", |_ctx, request, responder| {
             let path = request.uri().path().to_owned();

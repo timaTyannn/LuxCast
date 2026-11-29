@@ -98,6 +98,12 @@ pub fn import(src: &Path) -> Result<String, String> {
     }
 }
 
+/// A file's sound as 48 kHz stereo floats (−1 … 1), or none when it has no sound.
+#[cfg(windows)]
+pub fn decode_audio(src: &Path) -> Result<Option<Vec<f32>>, String> {
+    imp::decode_audio(src)
+}
+
 #[cfg(windows)]
 mod imp {
     use std::path::Path;
