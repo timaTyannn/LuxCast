@@ -36,6 +36,11 @@ pub struct Opts {
     /// Subtitles (SubRip text) to write beside the video, `<name>.srt`.
     #[serde(default)]
     pub srt: Option<String>,
+    /// The title cards' seconds before and after the recording: silence there.
+    #[serde(default)]
+    pub lead: f64,
+    #[serde(default)]
+    pub trail: f64,
     /// GIF: play again and again.
     #[serde(default = "yes")]
     pub r#loop: bool,
@@ -373,11 +378,15 @@ fn to_i16(x: &[f32]) -> Vec<i16> {
 /// The export's whole sound: the pieces' mix, the narration on top at its places, evened out when asked.
 pub fn sound(dir: &Path, o: &Opts) -> Vec<i16> {
     let rate = f64::from(crate::capture::audio::RATE);
-    let mut acc = mix_f32(dir, &o.pieces(), o.system, o.mic);
+    // the intro's silence first, the recording's sound, the outro's silence
+    let lead = (o.lead.clamp(0.0, 30.0) * rate).round() as usize * 2;
+    let mut acc = vec![0f32; lead];
+    acc.extend(mix_f32(dir, &o.pieces(), o.system, o.mic));
+    acc.extend(std::iter::repeat_n(0f32, (o.trail.clamp(0.0, 30.0) * rate).round() as usize * 2));
     if o.voice > 0.0 {
         for v in o.voices.iter().filter(|v| voice_name_ok(&v.file)) {
             let s = read_wav(&dir.join(&v.file));
-            let at = (v.at.max(0.0) * rate).round() as usize * 2;
+            let at = lead + (v.at.max(0.0) * rate).round() as usize * 2;
             for (k, x) in s.iter().enumerate() {
                 let Some(slot) = acc.get_mut(at + k) else { break };
                 *slot += f32::from(*x) * o.voice;
@@ -495,6 +504,12 @@ mod tests {
         assert_eq!(s.len(), 96_000);
         assert!((i32::from(s[0]) - 1000).abs() <= 2 && (i32::from(s[48_000 + 10]) - 3000).abs() <= 3, "{} {}", s[0], s[48_010]);
         assert!(voice_name_ok("voice-17.wav") && !voice_name_ok("voice-.wav") && !voice_name_ok("voice-1.wav.exe"));
+        // title cards: silence before and after, the narration moved with the picture
+        let o: Opts =
+            serde_json::from_value(serde_json::json!({"format": "mp4", "w": 2, "h": 2, "fps": 30, "name": "t", "kept": [[0.0, 1.0]], "system": 1.0, "mic": 0.0, "lead": 0.5, "trail": 0.25})).unwrap();
+        let s = sound(&dir, &o);
+        assert_eq!(s.len(), (24_000 + 48_000 + 12_000) * 2);
+        assert!(s[0] == 0 && (i32::from(s[48_000 + 10]) - 1000).abs() <= 2 && s[s.len() - 1] == 0);
         assert!(read_wav(&dir.join("none.wav")).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -519,6 +534,8 @@ mod tests {
             voice: 1.0,
             loudness: false,
             srt: None,
+            lead: 0.0,
+            trail: 0.0,
             r#loop: true,
         };
         let s = begin(&rec, &dir, o).unwrap();

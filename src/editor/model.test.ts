@@ -1,6 +1,6 @@
 /** The editor's model (`bun test`). */
 import { describe, expect, test } from "bun:test";
-import { apply3, areaOf, srtOf, bounce, invert3, squareToQuad, tiltQuad, camera, clampCam, cropOf, cutAt, noteAlpha, noteOf, normalizeSpeeds, pieces, rateAt, speedOf, DEFAULT_LOOK, followCentres, frameRect, idleFade, keptRanges, lookOf, mix, normalizeCuts, outDuration, outSize, panEase, pathAt, planZooms, projectOf, rampOf, shapeAt, smoothPath, spring, styleOf, toRecording, toVideo, zoomEase, type CursorLog, type Meta, type Zoom } from "./model.ts";
+import { apply3, areaOf, cardOf, keyAt, keyCaps, srtOf, bounce, invert3, squareToQuad, tiltQuad, camera, clampCam, cropOf, cutAt, noteAlpha, noteOf, normalizeSpeeds, pieces, rateAt, speedOf, DEFAULT_LOOK, followCentres, frameRect, idleFade, keptRanges, lookOf, mix, normalizeCuts, outDuration, outSize, panEase, pathAt, planZooms, projectOf, rampOf, shapeAt, smoothPath, spring, styleOf, toRecording, toVideo, zoomEase, type CursorLog, type Meta, type Zoom } from "./model.ts";
 
 const meta: Meta = { id: "1", name: "Запись", created: 0, source: "area", w: 1920, h: 1080, fps: 60, duration_ms: 60_000, system_audio: true, mic: false };
 const log = (clicks: CursorLog["clicks"], moves: CursorLog["moves"] = []): CursorLog => ({ version: 1, w: 1920, h: 1080, moves, clicks, shapes: [[0, 0], [5000, -1], [6000, 1]], kinds: [] });
@@ -154,7 +154,7 @@ describe("the project", () => {
     const l = lookOf({ bg: "image:bg-1.png", padding: 5, aspect: "21:9", cursorShow: "yes" });
     expect([l.bg, l.padding, l.aspect, l.cursorShow]).toEqual(["image:bg-1.png", 0.2, "auto", true]);
     expect(lookOf({ bg: "image:../x" }).bg).toBe(DEFAULT_LOOK.bg);
-    expect(Object.keys(styleOf(DEFAULT_LOOK)).length).toBe(21);
+    expect(Object.keys(styleOf(DEFAULT_LOOK)).length).toBe(22);
   });
   test("a saved project is read back inside the recording", () => {
     const p = projectOf({ name: " Демо ", zooms: [{ id: 1, t0: 1, t1: 99, z: 9, cx: 5000, cy: 10, follow: 1 }, { t0: 5, t1: 5.1 }], cuts: [{ id: 1, t0: 0, t1: 2 }], volume: { system: 3 } }, meta, { radius: 20 });
@@ -287,5 +287,24 @@ describe("subtitles", () => {
       60,
     );
     expect(srt).toBe("1\n00:00:01,000 --> 00:00:02,500\nпервая\n\n2\n00:00:10,000 --> 00:00:11,000\nвторая\n");
+  });
+});
+
+describe("keys on screen and title cards", () => {
+  test("a press shows as keycaps for 1.4 s", () => {
+    expect(keyCaps(0x43, 1)).toEqual(["CTRL", "C"]);
+    expect(keyCaps(0x74, 4 | 2)).toEqual(["ALT", "SHIFT", "F5"]);
+    expect(keyCaps(0x25, 8)).toEqual(["WIN", "←"]);
+    const l = { ...log([]), keys: [[1000, 0x53, 1], [5000, 0x0d, 0]] as Array<[number, number, number]> };
+    expect(keyAt(l, 900)).toBeNull();
+    expect(keyAt(l, 1500)!.caps).toEqual(["CTRL", "S"]);
+    expect(keyAt(l, 1500)!.alpha).toBe(1);
+    expect(keyAt(l, 2500)).toBeNull();
+    expect(keyAt(l, 5100)!.caps).toEqual(["ENTER"]);
+  });
+  test("cards are read safely", () => {
+    expect(cardOf({ title: "Привет", dur: 99 })).toEqual({ title: "Привет", sub: "", dur: 8 });
+    expect(cardOf({ sub: "x" })).toBeNull();
+    expect(projectOf({ intro: { title: "a", sub: "b", dur: 2 } }, meta, null).intro).toEqual({ title: "a", sub: "b", dur: 2 });
   });
 });

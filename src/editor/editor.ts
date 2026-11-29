@@ -17,7 +17,7 @@ import { runExport, type Choice } from "./exporter.ts";
 import { background, bgUrl, call as invoke, COLORS, demo, fileUrl, GRADIENTS, MESHES, meshCss, open, prepare, type Opened } from "./load.ts";
 import { areaOf, BUILTIN_PRESETS, camera, cropOf, lookOf, cutAt, keptRanges, NOTE_COLORS, normalizeCuts, normalizeSpeeds, outDuration, outSize, pathAt, planZooms, rateAt, smoothPath, SPEEDS, styleOf, toRecording, toVideo, ZOOM_DEPTHS, type Area, type Aspect, type Cut, type Note, type NoteColor, type NoteKind, type Project, type Speed, type Voice, type Zoom } from "./model.ts";
 import { Renderer } from "./render.ts";
-import { sceneAt } from "./scene.ts";
+import { cardScene, sceneAt } from "./scene.ts";
 
 
 // ---------------------------------------------------------------- state
@@ -44,6 +44,10 @@ let cancelExport = false;
 let lastChoice: Choice = { format: "mp4", height: 1080, fps: 60, loudness: true, srt: true };
 /** The recognizer's work going: its share done, or none. */
 let sttRun: { pct: number } | null = null;
+/** A title card shown on the preview (until playing or seeking), or none. */
+let cardPreview: "intro" | "outro" | null = null;
+/** The timeline's zoom (1: the whole recording fits). */
+let tlZoom = 1;
 /** The looks saved under a name (the settings' presets). */
 let presets: Array<{ name: string; style: Record<string, unknown> }> = [];
 let bgLib: string[] = [];
@@ -124,6 +128,20 @@ async function boot(): Promise<void> {
     if (popExport.classList.contains("on") && !popExport.contains(target) && !target.closest?.(".ed-export") && !exporting) popExport.classList.remove("on");
   });
   view.addEventListener("pointerdown", pickCentre);
+  // the timeline: Ctrl + wheel zooms around the pointer, the wheel scrolls it when zoomed
+  tl.addEventListener(
+    "wheel",
+    (e) => {
+      if (e.ctrlKey) {
+        e.preventDefault();
+        setTlZoom(tlZoom * (e.deltaY < 0 ? 1.25 : 0.8), tOf(e.clientX), e.clientX);
+      } else if (tlZoom > 1 && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        tl.scrollLeft += e.deltaY;
+      }
+    },
+    { passive: false },
+  );
   view.addEventListener("pointerdown", placeNote);
   // a press on the title bar: logged with the windows' state (to find what keeps it from moving)
   head.addEventListener(
@@ -344,6 +362,56 @@ function buildHead(): void {
   left.setAttribute("data-tauri-drag-region", "");
 }
 
+/** The side panel's «Title cards»: one at the start, one at the end; their words and length; shown on the preview. */
+function buildCards(): void {
+  if (!o) return;
+  const ca = section(t("edCards"));
+  for (const which of ["intro", "outro"] as const) {
+    toggle(ca, t(which === "intro" ? "edCardIntro" : "edCardOutro"), () => !!P()[which], (v) => {
+      P()[which] = v ? { title: which === "intro" ? P().name : t("edCardThanks"), sub: "", dur: 2.5 } : null;
+      cardPreview = v ? which : null;
+    }, () => buildSide());
+    const c = P()[which];
+    if (!c) continue;
+    const box = $("div", "ed-card");
+    let first = true;
+    const text = (value: string, placeholder: string, set: (v: string) => void): void => {
+      const input = $("input", "ed-input") as HTMLInputElement;
+      input.value = value;
+      input.placeholder = placeholder;
+      input.maxLength = 120;
+      input.addEventListener("focus", () => {
+        cardPreview = which;
+        paint();
+      });
+      input.addEventListener("input", () => {
+        if (first) snapshot();
+        first = false;
+        set(input.value);
+        cardPreview = which;
+        commit();
+      });
+      input.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.key === "Enter" || e.key === "Escape") input.blur();
+      });
+      box.append(input);
+    };
+    text(c.title, t("edCardTitle"), (v) => (c.title = v));
+    text(c.sub, t("edCardSub"), (v) => (c.sub = v));
+    ca.append(box);
+    slider(ca, t("edCardDur"), 1, 8, () => c.dur, (v) => (c.dur = Math.round(v * 2) / 2), (v) => `${(Math.round(v * 2) / 2).toFixed(1).replace(".", ",")} ${t("edSeconds")}`, { look: false });
+    const look = $("button", "ed-link", esc(t("edCardLook"))) as HTMLButtonElement;
+    look.type = "button";
+    look.addEventListener("click", () => {
+      video.pause();
+      cardPreview = which;
+      paint();
+    });
+    ca.append(look);
+  }
+}
+
 /** The side panel's «Subtitles»: recognize speech (the settings' way), then the lines to correct, how they show. */
 function buildSubs(): void {
   if (!o) return;
@@ -446,9 +514,26 @@ function uiLog(line: string): void {
 
 // ---------------------------------------------------------------- the preview
 
+/** The timeline's zoom: 1 … 40, the moment `at` kept under the pointer at `clientX`. */
+function setTlZoom(z: number, at = video.currentTime, clientX?: number): void {
+  tlZoom = Math.min(40, Math.max(1, z));
+  sizeTimeline();
+  paintTimeline();
+  const r = tl.getBoundingClientRect();
+  tl.scrollLeft = 16 + xOf(at) - (clientX !== undefined ? clientX - r.left : r.width / 2);
+  const label = tr.querySelector(".ed-tlzoom span");
+  if (label) label.textContent = `${tlZoom < 10 ? tlZoom.toFixed(1).replace(".", ",") : Math.round(tlZoom)}×`;
+}
+
+/** The timeline's inner width: the track's width times the zoom. */
+function sizeTimeline(): void {
+  tlInner.style.width = `${Math.max(1, tl.clientWidth - 32) * tlZoom}px`;
+}
+
 /** The preview canvas fits the stage at the export's proportion. */
 function layout(): void {
   if (!o) return;
+  sizeTimeline();
   const box = stage.getBoundingClientRect();
   const [ow, oh] = outSize(P().look.aspect, 1080, cropDraft ? o.info.meta : areaOf(o.info.meta, P().crop));
   const a = ow / oh;
@@ -468,6 +553,12 @@ function layout(): void {
 function paint(): void {
   if (!o || !r || !viewCtx || video.readyState < 2) return;
   const tt = video.currentTime;
+  const card = cardPreview ? P()[cardPreview] : null;
+  if (card) {
+    r.draw(viewCtx, video, cardScene(view.width, view.height, card, Math.min(card.dur / 2, 1)));
+    tag.classList.remove("on");
+    return;
+  }
   r.draw(viewCtx, video, sceneAt(tt, view.width, view.height, viewCtxNow()));
   if (cropDraft) {
     tag.classList.remove("on");
@@ -723,6 +814,7 @@ function play(): void {
     video.pause();
     return;
   }
+  cardPreview = null;
   const ranges = keptRanges(P().cuts, dur);
   const end = ranges.length ? ranges[ranges.length - 1][1] : dur;
   if (video.currentTime >= end - 0.05) seek(ranges[0]?.[0] ?? 0);
@@ -812,6 +904,7 @@ function setVolumes(): void {
 }
 
 function seek(tt: number): void {
+  cardPreview = null;
   const x = Math.min(Math.max(0, tt), dur);
   video.currentTime = x;
   for (const a of [sounds.system, sounds.mic]) if (a) a.currentTime = x;
@@ -1082,6 +1175,8 @@ function buildSide(): void {
   toggle(cu, t("edClickRing"), () => look().clickRing, (v) => (look().clickRing = v));
   toggle(cu, t("edClickBounce"), () => look().clickBounce, (v) => (look().clickBounce = v));
   toggle(cu, t("edCursorHide"), () => look().cursorHide, (v) => (look().cursorHide = v));
+  toggle(cu, t("edKeysShow"), () => look().keysShow, (v) => (look().keysShow = v));
+  if (!o.ctx.log.keys?.length) cu.append($("p", "ed-note", esc(t("edKeysNone"))));
   // the zoom
   const zo = section(t("edZoom"));
   zo.append($("span", "ed-note", esc(t("edZoomDepth"))));
@@ -1145,6 +1240,7 @@ function buildSide(): void {
     { off: !P().voices.length, look: false },
   );
   buildSubs();
+  buildCards();
   // the format
   const fo = section(t("edFormat"));
   segs(fo, [["auto", t("edAsIs")], ["16:9", "16:9"], ["9:16", "9:16"], ["1:1", "1:1"], ["4:3", "4:3"]] as Array<[Aspect, string]>, () => look().aspect, (v) => {
@@ -1178,9 +1274,20 @@ function buildTransport(): void {
     b.addEventListener("click", f);
     return b;
   };
+  // the timeline's zoom
+  const zc = $("div", "ed-tlzoom");
+  const zb = (sign: string, title: string, f: () => void): HTMLButtonElement => {
+    const b = $("button", "", sign) as HTMLButtonElement;
+    b.type = "button";
+    b.title = title;
+    b.addEventListener("click", f);
+    return b;
+  };
+  zc.append(zb("−", t("edZoomOut"), () => setTlZoom(tlZoom / 1.5)), $("span", "", `${tlZoom < 10 ? tlZoom.toFixed(1).replace(".", ",") : Math.round(tlZoom)}×`), zb("+", t("edZoomIn"), () => setTlZoom(tlZoom * 1.5)));
   tr.append(
     pl,
     time,
+    zc,
     $("span", "grow"),
     tool("zoom", t("edAddZoom"), "Z", addZoomHere),
     tool("timer", t("edAddSpeed"), "S", () => addHere("speed")),
@@ -1196,7 +1303,8 @@ function buildTransport(): void {
 function paintTime(): void {
   const time = tr.querySelector(".ed-time");
   if (!time || !o) return;
-  time.innerHTML = `${fmt(toVideo(video.currentTime, P().cuts, dur, P().speeds))} <span>/ ${fmt(outDuration(P().cuts, dur, P().speeds))}</span>`;
+  const lead = P().intro?.dur ?? 0;
+  time.innerHTML = `${fmt(lead + toVideo(video.currentTime, P().cuts, dur, P().speeds))} <span>/ ${fmt(lead + outDuration(P().cuts, dur, P().speeds) + (P().outro?.dur ?? 0))}</span>`;
   const undoB = tr.querySelector<HTMLButtonElement>(".ed-tool.undo");
   const redoB = tr.querySelector<HTMLButtonElement>(".ed-tool.redo");
   if (undoB) undoB.disabled = !undoStack.length;
@@ -1398,6 +1506,11 @@ function paintTimeline(): void {
   }
   const line = tlInner.querySelector<HTMLElement>(".ed-head-line")!;
   line.style.left = `${xOf(video.currentTime)}px`;
+  // playing on a zoomed timeline: the playhead stays in view
+  if (!video.paused && tlZoom > 1) {
+    const x = 16 + xOf(video.currentTime);
+    if (x < tl.scrollLeft + 40 || x > tl.scrollLeft + tl.clientWidth - 40) tl.scrollLeft = x - tl.clientWidth * 0.3;
+  }
 }
 
 /** What a block says: a zoom's depth, a cut's length, a speed, a note's text or kind. */
@@ -1411,7 +1524,7 @@ function blockLabel(kind: Kind, it: Item): string {
   if (kind === "voice") return `${svg("mic", 11)}<span>${(it.t1 - it.t0).toFixed(1).replace(".", ",")}</span>`;
   if (kind === "note") {
     const n = it as Note;
-    const what = n.kind === "text" ? n.text.trim() || "…" : n.kind === "arrow" ? t("edNoteArrow") : t("edNoteBox");
+    const what = n.kind === "text" ? n.text.trim() || "…" : n.kind === "arrow" ? t("edNoteArrow") : n.kind === "blur" ? t("edNoteBlur") : t("edNoteBox");
     return `<i class="dot" style="background:${NOTE_COLORS[n.color]}"></i><span>${esc(what)}</span>`;
   }
   return `${svg("cut", 11)}<span>${(it.t1 - it.t0).toFixed(1).replace(".", ",")}</span>`;
@@ -1581,7 +1694,7 @@ function openNote(n: Note): void {
   sel = { kind: "note", id: n.id };
   paintTimeline();
   popZoom.innerHTML = `<span class="micro">${esc(t("edNotePop"))}</span>`;
-  segs(popZoom, [["text", t("edNoteTextKind")], ["arrow", t("edNoteArrow")], ["box", t("edNoteBox")]] as Array<[NoteKind, string]>, () => n.kind, (v) => {
+  segs(popZoom, [["text", t("edNoteTextKind")], ["arrow", t("edNoteArrow")], ["box", t("edNoteBox")], ["blur", t("edNoteBlur")]] as Array<[NoteKind, string]>, () => n.kind, (v) => {
     snapshot();
     n.kind = v;
     commit();
@@ -1606,24 +1719,26 @@ function openNote(n: Note): void {
     });
     popZoom.append(input);
   }
-  // the colours
-  const row = $("div", "ed-colors");
-  for (const c of Object.keys(NOTE_COLORS) as NoteColor[]) {
-    const b = $("button", `ed-color${n.color === c ? " on" : ""}`) as HTMLButtonElement;
-    b.type = "button";
-    b.style.background = NOTE_COLORS[c];
-    b.addEventListener("click", () => {
-      snapshot();
-      n.color = c;
-      paintTimeline();
-      commit();
-      openNote(n);
-    });
-    row.append(b);
-  }
-  popZoom.append(row);
-  const base = o!.info.meta.h * 0.035;
-  slider(popZoom, t("edNoteSize"), base * 0.5, base * 3, () => n.size, (v) => (n.size = Math.round(v)), (v) => `${Math.round((v / base) * 100)}%`, { look: false });
+  // the colours and the size (a hidden part has neither: it is a mosaic)
+  if (n.kind !== "blur") {
+    const row = $("div", "ed-colors");
+    for (const c of Object.keys(NOTE_COLORS) as NoteColor[]) {
+      const b = $("button", `ed-color${n.color === c ? " on" : ""}`) as HTMLButtonElement;
+      b.type = "button";
+      b.style.background = NOTE_COLORS[c];
+      b.addEventListener("click", () => {
+        snapshot();
+        n.color = c;
+        paintTimeline();
+        commit();
+        openNote(n);
+      });
+      row.append(b);
+    }
+    popZoom.append(row);
+    const base = o!.info.meta.h * 0.035;
+    slider(popZoom, t("edNoteSize"), base * 0.5, base * 3, () => n.size, (v) => (n.size = Math.round(v)), (v) => `${Math.round((v / base) * 100)}%`, { look: false });
+  } else popZoom.append($("p", "ed-note", esc(t("edNoteBlurLine"))));
   const place = $("button", "ed-link", esc(t(n.kind === "text" ? "edNotePlaceText" : "edNotePlaceDrag"))) as HTMLButtonElement;
   place.type = "button";
   place.addEventListener("click", () => {
@@ -1845,7 +1960,14 @@ async function startExport(choice: Choice): Promise<void> {
     const again = $("button", "ed-link", esc(t("exAgain"))) as HTMLButtonElement;
     again.type = "button";
     again.addEventListener("click", buildExport);
-    a.append(openB, show, again);
+    const copy = $("button", "ed-btn line", esc(t("exCopy"))) as HTMLButtonElement;
+    copy.type = "button";
+    copy.addEventListener("click", () =>
+      void invoke("copy_file", { path: done.path })
+        .then(() => say(t("exCopied")))
+        .catch((e) => say(String(e), true)),
+    );
+    a.append(openB, copy, show, again);
     popExport.append(a);
   } catch (e) {
     const msg = String(e instanceof Error ? e.message : e);

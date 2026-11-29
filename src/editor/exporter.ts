@@ -7,8 +7,8 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 import { areaOf, keptRanges, outDuration, outSize, pieces, srtOf, toRecording, toVideo } from "./model.ts";
-import type { Renderer } from "./render.ts";
-import { sceneAt, type Ctx } from "./scene.ts";
+import type { Renderer, Scene } from "./render.ts";
+import { cardScene, sceneAt, type Ctx } from "./scene.ts";
 
 export interface Choice {
   format: "mp4" | "gif";
@@ -159,13 +159,17 @@ export async function runExport(r: Renderer, ctx: Ctx, id: string, choice: Choic
   const [W, H] = outSize(p.look.aspect, choice.height, areaOf(meta, p.crop));
   const fps = choice.fps;
   const kept = keptRanges(p.cuts, dur);
-  const total = Math.max(1, Math.floor(outDuration(p.cuts, dur, p.speeds) * fps));
-  // recording time of output frame `i` (the cuts left out, the speeds applied)
-  const recAt = (i: number): number => toRecording(i / fps, p.cuts, dur, p.speeds);
+  // the title cards' frames before and after the recording's
+  const introF = p.intro ? Math.round(p.intro.dur * fps) : 0;
+  const outroF = p.outro ? Math.round(p.outro.dur * fps) : 0;
+  const videoF = Math.max(1, Math.floor(outDuration(p.cuts, dur, p.speeds) * fps));
+  const total = introF + videoF + outroF;
+  // recording time of output frame `i` (after the intro; the cuts left out, the speeds applied)
+  const recAt = (i: number): number => toRecording((i - introF) / fps, p.cuts, dur, p.speeds);
   const started = performance.now();
   const job = await invoke<{ job: string; path: string }>("export_begin", {
     id,
-    opts: { format: choice.format, w: W, h: H, fps, name: p.name, kept: pieces(p.cuts, dur, p.speeds), system: p.volume.system, mic: p.volume.mic, voices: p.voices.map((v) => ({ file: v.file, at: toVideo(v.t0, p.cuts, dur, p.speeds) })), voice: p.volume.voice, loudness: choice.loudness, srt: choice.srt && p.subtitles.length ? srtOf(p, dur) : null, loop: true },
+    opts: { format: choice.format, w: W, h: H, fps, name: p.name, kept: pieces(p.cuts, dur, p.speeds), system: p.volume.system, mic: p.volume.mic, voices: p.voices.map((v) => ({ file: v.file, at: toVideo(v.t0, p.cuts, dur, p.speeds) })), voice: p.volume.voice, loudness: choice.loudness, srt: choice.srt && p.subtitles.length ? srtOf(p, dur, introF / fps) : null, lead: introF / fps, trail: outroF / fps, loop: true },
   });
   let failed: unknown = null;
   // waits end on the codecs' own events, never on timers (a hidden or minimised window slows timers
@@ -258,12 +262,16 @@ export async function runExport(r: Renderer, ctx: Ctx, id: string, choice: Choic
     };
 
     let n = 0;
-    // draws output frame `n` (video time n / fps) from the decoded `frame`
-    const emit = async (frame: VideoFrame): Promise<void> => {
-      const t = recAt(n);
-      const camFrame = cam ? await cam.at(Math.max(0, (t - camStart) * 1e6)) : null;
+    // draws output frame `n` (video time n / fps): the recording's decoded `frame`, or a title card
+    const emit = async (frame: VideoFrame, card?: Scene): Promise<void> => {
+      let sc = card;
+      if (!sc) {
+        const t = recAt(n);
+        const camFrame = cam ? await cam.at(Math.max(0, (t - camStart) * 1e6)) : null;
+        sc = sceneAt(t, W, H, cam ? { ...ctx, camFrame: () => camFrame } : ctx, choice.fps);
+      }
       let t0 = performance.now();
-      r.draw(gpuCtx, frame, sceneAt(t, W, H, cam ? { ...ctx, camFrame: () => camFrame } : ctx, choice.fps));
+      r.draw(gpuCtx, frame, sc);
       tick("draw", t0);
       t0 = performance.now();
       const bmp = canvas.transferToImageBitmap();
@@ -289,8 +297,13 @@ export async function runExport(r: Renderer, ctx: Ctx, id: string, choice: Choic
       if (n % 5 === 0) progress(n / total);
     };
 
+    // a frame for the cards to stand on (they show none of the recording)
+    const blankCanvas = new OffscreenCanvas(16, 16);
+    blankCanvas.getContext("2d")!.fillRect(0, 0, 16, 16);
+    const blank = new VideoFrame(blankCanvas, { timestamp: 0 });
+    if (p.intro) for (let k = 0; k < introF; k++) await emit(blank, cardScene(W, H, p.intro, k / fps));
     for (const [a, b] of kept) {
-      if (n >= total) break;
+      if (n >= introF + videoF) break;
       // from the key frame before the piece to the frame after it
       const a_us = a * 1e6;
       const b_us = b * 1e6;
@@ -307,7 +320,7 @@ export async function runExport(r: Renderer, ctx: Ctx, id: string, choice: Choic
         }
       }
       // the output frames of this piece: until the video time where the next piece starts
-      const pieceEnd = Math.min(total, Math.floor(toVideo(b, p.cuts, dur, p.speeds) * fps + 1e-6));
+      const pieceEnd = Math.min(introF + videoF, introF + Math.floor(toVideo(b, p.cuts, dur, p.speeds) * fps + 1e-6));
       let prev: VideoFrame | null = null;
       let si = first;
       let flushed = false;
@@ -349,6 +362,8 @@ export async function runExport(r: Renderer, ctx: Ctx, id: string, choice: Choic
     }
     decoder.close();
     cam?.close();
+    if (p.outro) for (let k = 0; n < total; k++) await emit(blank, cardScene(W, H, p.outro, k / fps));
+    blank.close();
     if (encoder) {
       const t0 = performance.now();
       await encoder.flush();

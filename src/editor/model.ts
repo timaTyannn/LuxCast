@@ -48,6 +48,8 @@ export interface CursorLog {
   /** [ms, shape index or -1 hidden] */
   shapes: Array<[number, number]>;
   kinds: CursorShape[];
+  /** Shortcuts and special keys: [ms, virtual key, modifiers (1 Ctrl, 2 Alt, 4 Shift, 8 Win)]. */
+  keys?: Array<[number, number, number]>;
 }
 
 // ---------------------------------------------------------------- the project
@@ -85,7 +87,7 @@ export interface Speed {
 
 export const SPEEDS = [0.25, 0.5, 0.75, 1.5, 2, 3, 4];
 
-export type NoteKind = "text" | "arrow" | "box";
+export type NoteKind = "text" | "arrow" | "box" | "blur";
 export const NOTE_COLORS = { paper: "#EDE8E1", apricot: "#E09D69", red: "#E2574C", ink: "#0B0B0B" } as const;
 export type NoteColor = keyof typeof NOTE_COLORS;
 
@@ -110,6 +112,13 @@ export interface Note {
 }
 
 export type CamCorner = "tl" | "tr" | "bl" | "br";
+
+/** A title card before or after the recording: a title, a line under it, how long (s). */
+export interface Card {
+  title: string;
+  sub: string;
+  dur: number;
+}
 
 /** A subtitle line: from, to (recording seconds), what is said. */
 export interface Sub {
@@ -182,6 +191,8 @@ export interface Look {
   subShow: boolean;
   subSize: number;
   subPos: "bottom" | "top";
+  /** The shortcuts pressed shown as keycaps for a moment. */
+  keysShow: boolean;
 }
 
 export interface Project {
@@ -199,6 +210,8 @@ export interface Project {
   notes: Note[];
   voices: Voice[];
   subtitles: Sub[];
+  intro: Card | null;
+  outro: Card | null;
 }
 
 export const DEFAULT_LOOK: Look = {
@@ -223,10 +236,11 @@ export const DEFAULT_LOOK: Look = {
   subShow: true,
   subSize: 0.042,
   subPos: "bottom",
+  keysShow: true,
 };
 
 /** The look's keys the settings keep as «the last style» (simple values only). */
-export const STYLE_KEYS: Array<keyof Look> = ["bg", "padding", "radius", "shadow", "cursorSize", "cursorSmooth", "cursorShow", "cursorHide", "clickRing", "clickBounce", "zoomDepth", "aspect", "motionBlur", "camShow", "camCorner", "camSize", "camRound", "tilt", "subShow", "subSize", "subPos"];
+export const STYLE_KEYS: Array<keyof Look> = ["bg", "padding", "radius", "shadow", "cursorSize", "cursorSmooth", "cursorShow", "cursorHide", "clickRing", "clickBounce", "zoomDepth", "aspect", "motionBlur", "camShow", "camCorner", "camSize", "camRound", "tilt", "subShow", "subSize", "subPos", "keysShow"];
 
 const clamp = (v: number, a: number, b: number): number => Math.min(Math.max(v, a), b);
 const num = (v: unknown, d: number, a: number, b: number): number => (typeof v === "number" && Number.isFinite(v) ? clamp(v, a, b) : d);
@@ -260,11 +274,45 @@ export function lookOf(raw: unknown): Look {
     subShow: bool(r.subShow, d.subShow),
     subSize: num(r.subSize, d.subSize, 0.02, 0.09),
     subPos: r.subPos === "top" ? "top" : "bottom",
+    keysShow: bool(r.keysShow, d.keysShow),
   };
 }
 
+const KEY_NAMES: Record<number, string> = {
+  0x08: "BACKSPACE", 0x09: "TAB", 0x0d: "ENTER", 0x1b: "ESC", 0x20: "SPACE", 0x21: "PGUP", 0x22: "PGDN", 0x23: "END", 0x24: "HOME",
+  0x25: "←", 0x26: "↑", 0x27: "→", 0x28: "↓", 0x2c: "PRTSC", 0x2d: "INS", 0x2e: "DEL",
+  0xba: ";", 0xbb: "=", 0xbc: ",", 0xbd: "-", 0xbe: ".", 0xbf: "/", 0xc0: "`", 0xdb: "[", 0xdc: "\\", 0xdd: "]", 0xde: "'",
+};
+
+/** A key press as the keycaps it shows: the modifiers, then the key. */
+export function keyCaps(vk: number, mods: number): string[] {
+  const caps: string[] = [];
+  if (mods & 1) caps.push("CTRL");
+  if (mods & 8) caps.push("WIN");
+  if (mods & 2) caps.push("ALT");
+  if (mods & 4) caps.push("SHIFT");
+  let name = KEY_NAMES[vk];
+  if (!name && ((vk >= 0x30 && vk <= 0x39) || (vk >= 0x41 && vk <= 0x5a))) name = String.fromCharCode(vk);
+  if (!name && vk >= 0x70 && vk <= 0x87) name = `F${vk - 0x6f}`;
+  if (!name && vk >= 0x60 && vk <= 0x69) name = `NUM${vk - 0x60}`;
+  caps.push(name ?? `#${vk}`);
+  return caps;
+}
+
+/** The key shown at recording ms `ms`: the last press within 1.4 s, and how it shows (fading out at the end). */
+export function keyAt(log: CursorLog, ms: number): { caps: string[]; alpha: number } | null {
+  const keys = log.keys ?? [];
+  for (let i = keys.length - 1; i >= 0; i--) {
+    const age = ms - keys[i][0];
+    if (age < 0) continue;
+    if (age > 1400) return null;
+    return { caps: keyCaps(keys[i][1], keys[i][2]), alpha: Math.min(1, age / 80, (1400 - age) / 300) };
+  }
+  return null;
+}
+
 /** SubRip text of the subtitles on the video's time (the cuts left out, the speeds applied); lines inside a cut go. */
-export function srtOf(p: { subtitles: Sub[]; cuts: Cut[]; speeds: Speed[] }, dur: number): string {
+export function srtOf(p: { subtitles: Sub[]; cuts: Cut[]; speeds: Speed[] }, dur: number, lead = 0): string {
   const stamp = (s: number): string => {
     const ms = Math.max(0, Math.round(s * 1000));
     const p2 = (n: number, w = 2): string => String(n).padStart(w, "0");
@@ -272,9 +320,17 @@ export function srtOf(p: { subtitles: Sub[]; cuts: Cut[]; speeds: Speed[] }, dur
   };
   const lines = [...p.subtitles]
     .sort((a, b) => a.t0 - b.t0)
-    .map((s) => ({ a: toVideo(s.t0, p.cuts, dur, p.speeds), b: toVideo(s.t1, p.cuts, dur, p.speeds), text: s.text.trim() }))
+    .map((s) => ({ a: lead + toVideo(s.t0, p.cuts, dur, p.speeds), b: lead + toVideo(s.t1, p.cuts, dur, p.speeds), text: s.text.trim() }))
     .filter((l) => l.text && l.b - l.a >= 0.2);
   return lines.map((l, i) => `${i + 1}\n${stamp(l.a)} --> ${stamp(l.b)}\n${l.text}\n`).join("\n");
+}
+
+/** A title card from anything: a title of at most 120 characters, 1 … 8 s; none when it cannot be one. */
+export function cardOf(raw: unknown): Card | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.title !== "string") return null;
+  return { title: r.title.slice(0, 120), sub: typeof r.sub === "string" ? r.sub.slice(0, 200) : "", dur: num(r.dur, 2.5, 1, 8) };
 }
 
 /** The nearest speed LuxCast offers. */
@@ -313,7 +369,7 @@ export function noteOf(raw: unknown, meta: { w: number; h: number }, dur: number
   const t0 = num(r.t0, Number.NaN, 0, dur);
   const t1 = num(r.t1, Number.NaN, 0, dur);
   if (!(t1 - t0 >= 0.2)) return null;
-  const kind = (["text", "arrow", "box"] as NoteKind[]).includes(r.kind as NoteKind) ? (r.kind as NoteKind) : "text";
+  const kind = (["text", "arrow", "box", "blur"] as NoteKind[]).includes(r.kind as NoteKind) ? (r.kind as NoteKind) : "text";
   const color = (Object.keys(NOTE_COLORS) as NoteColor[]).includes(r.color as NoteColor) ? (r.color as NoteColor) : "paper";
   return {
     id: num(r.id, Date.now(), 0, Number.MAX_SAFE_INTEGER),
@@ -393,6 +449,8 @@ export function projectOf(raw: unknown, meta: Meta, style: unknown): Project {
           .filter((v) => v && typeof v.file === "string" && /^voice-\d{1,20}\.wav$/.test(v.file) && Number.isFinite(v.t0) && Number.isFinite(v.t1) && v.t1 > v.t0)
           .map((v, i) => ({ id: Number.isFinite(v.id) ? v.id : i + 1, t0: clamp(v.t0, 0, dur), t1: clamp(v.t1, 0, dur + 3600), file: v.file }))
       : [],
+    intro: cardOf(r?.intro),
+    outro: cardOf(r?.outro),
     subtitles: Array.isArray(r?.subtitles)
       ? (r!.subtitles as Sub[])
           .filter((s) => s && typeof s.text === "string" && Number.isFinite(s.t0) && Number.isFinite(s.t1) && s.t1 > s.t0)

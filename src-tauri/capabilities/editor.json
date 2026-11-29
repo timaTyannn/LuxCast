@@ -38,6 +38,7 @@
     "allow-stt-status",
     "allow-stt-run",
     "allow-stt-install",
-    "allow-editor-settings"
+    "allow-editor-settings",
+    "allow-copy-file"
   ]
 }

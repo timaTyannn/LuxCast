@@ -34,6 +34,7 @@ fn record(secs: f64) {
         system_audio: true,
         mic: None,
         camera: None,
+        keys: false,
     };
     match crate::capture::Recorder::start(req, |s| eprintln!("status {s:?}")) {
         Ok(rec) => {

@@ -12,6 +12,7 @@
 mod apps;
 mod backgrounds;
 mod capture;
+mod clip;
 mod demux;
 mod diag;
 mod editor;
@@ -123,6 +124,7 @@ fn main() {
             stt_install,
             stt_run,
             editor_settings,
+            copy_file,
             export_track,
             export_samples,
             export_begin,
@@ -766,6 +768,12 @@ async fn stt_run(app: AppHandle, id: String, voices: Vec<(String, f64)>) -> Resu
     let segs = r??;
     log::info!("stt: {} lines", segs.len());
     Ok(segs)
+}
+
+/// «Copy»: the exported file on the clipboard, to paste into a chat.
+#[tauri::command]
+async fn copy_file(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || clip::copy_file(std::path::Path::new(&path))).await.map_err(|e| e.to_string())?
 }
 
 /// The editor's «Set up»: the main window on its settings.

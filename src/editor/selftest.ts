@@ -39,8 +39,11 @@ export async function run(what: string, id: string | null): Promise<void> {
         { id: 2, t0: 0.2, t1: 3.5, kind: "arrow", x: m.w * 0.2, y: m.h * 0.8, x2: m.w * 0.45, y2: m.h * 0.55, text: "", color: "apricot", size: Math.round(m.h * 0.05) },
         { id: 3, t0: 0.2, t1: 3.5, kind: "box", x: m.w * 0.6, y: m.h * 0.5, x2: m.w * 0.9, y2: m.h * 0.85, text: "", color: "red", size: Math.round(m.h * 0.05) },
       ];
-      // and the frame turned in 3D, the sound evened out
+      // and the frame turned in 3D, the sound evened out, a part hidden, a card before and after
       o.ctx.project.look.tilt = 0.5;
+      o.ctx.project.notes.push({ id: 4, t0: 0, t1: 4, kind: "blur", x: m.w * 0.05, y: m.h * 0.05, x2: m.w * 0.45, y2: m.h * 0.3, text: "", color: "paper", size: 10 });
+      o.ctx.project.intro = { title: "LuxCast", sub: "Проверка заставки", dur: 1 };
+      o.ctx.project.outro = { title: "Спасибо за просмотр", sub: "", dur: 1 };
       report.fx = await runExport(r, o.ctx, o.info.id, { format: "mp4", height: 720, fps: 30, loudness: true }, () => undefined, () => false);
     } catch (e) {
       report.error = String(e instanceof Error ? `${e.name}: ${e.message}` : e);

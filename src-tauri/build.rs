@@ -44,6 +44,7 @@ const COMMANDS: &[&str] = &[
     "stt_install",
     "stt_run",
     "editor_settings",
+    "copy_file",
     "selftest_report",
     "export_track",
     "export_samples",

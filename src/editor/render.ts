@@ -48,6 +48,8 @@ export interface Scene {
   blurSteps: number;
   /** Screen px → the frame's own place (0 … 1), row by row: the 3D tilt's inverse homography. */
   hinv: number[];
+  /** Parts of the recording hidden under a mosaic (0 … 1 of its size: x0, y0, x1, y1), at most 8. */
+  blurs: Array<[number, number, number, number]>;
   sprites: Sprite[];
   /** Drawn with Canvas 2D over everything (the notes, the camera), W × H; none when nothing is there. */
   layer: ((g: OffscreenCanvasRenderingContext2D) => void) | null;
@@ -66,14 +68,31 @@ struct U {
   radius: f32,
   scale: f32,
   steps: f32,
-  pad1: f32,
+  blurCount: f32,
   blobPos: array<vec4f, 4>,
   blobCol: array<vec4f, 4>,
   cropBefore: vec4f,
   hinv0: vec4f,
   hinv1: vec4f,
   hinv2: vec4f,
+  blurs: array<vec4f, 8>,
 };
+
+// a hidden part: its point moved to the middle of its mosaic block (about 12 blocks across the part)
+fn hide(rec: vec2f) -> vec2f {
+  var p = rec;
+  let n = i32(u.blurCount);
+  for (var i = 0; i < 8; i++) {
+    if (i >= n) { break; }
+    let b = u.blurs[i];
+    if (p.x >= b.x && p.x <= b.z && p.y >= b.y && p.y <= b.w) {
+      let blk = max(b.zw - b.xy, vec2f(0.0001)) / 12.0;
+      let s = max(blk.x, blk.y);
+      p = b.xy + (floor((p - b.xy) / s) + 0.5) * s;
+    }
+  }
+  return p;
+}
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var bgTex: texture_2d<f32>;
@@ -144,7 +163,7 @@ fn rounded(p: vec2f, c: vec2f, half: vec2f, r: f32) -> f32 {
   for (var i = 0; i < n; i++) {
     let k = (f32(i) + 0.5) / f32(n);
     let cr = mix(u.cropBefore, u.crop, k);
-    v += textureSampleBaseClampToEdge(vid, samp, cr.xy + uv * cr.zw).rgb;
+    v += textureSampleBaseClampToEdge(vid, samp, hide(cr.xy + uv * cr.zw)).rgb;
   }
   v = v / f32(n);
   col = mix(col, v, inside);
@@ -305,7 +324,7 @@ export class Renderer {
       primitive: { topology: "triangle-list" },
     });
     const sampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
-    const ubo = device.createBuffer({ size: 320, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const ubo = device.createBuffer({ size: 448, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const subo = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const inst = device.createBuffer({ size: 48 * 64, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
     const atlas = device.createTexture({ size: [ATLAS, ATLAS], format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
@@ -341,7 +360,7 @@ export class Renderer {
   draw(ctx: GPUCanvasContext, video: HTMLVideoElement | VideoFrame, sc: Scene): void {
     const d = this.device;
     const bg = this.bg;
-    const u = new Float32Array(80);
+    const u = new Float32Array(112);
     u.set([sc.W, sc.H, bg.kind === "color" ? 0 : bg.kind === "gradient" ? 1 : bg.kind === "image" ? 2 : 3, sc.shadow], 0);
     const c0 = bg.kind === "color" ? bg.c : bg.kind === "gradient" ? bg.a : bg.kind === "mesh" ? bg.base : [0, 0, 0];
     const c1 = bg.kind === "gradient" ? bg.b : c0;
@@ -356,7 +375,8 @@ export class Renderer {
       const sy = sc.H / (bg.bitmap.height * s);
       u.set([sx, sy, (1 - sx) / 2, (1 - sy) / 2], 20);
     } else u.set([1, 1, 0, 0], 20);
-    u.set([sc.frame.r, sc.H / 1080, sc.blurSteps, 0], 24);
+    u.set([sc.frame.r, sc.H / 1080, sc.blurSteps, Math.min(8, sc.blurs.length)], 24);
+    sc.blurs.slice(0, 8).forEach((b, i) => u.set(b, 76 + i * 4));
     u.set([sc.cropBefore.x, sc.cropBefore.y, sc.cropBefore.w, sc.cropBefore.h], 60);
     const hi = sc.hinv;
     u.set([hi[0], hi[1], hi[2], 0], 64);

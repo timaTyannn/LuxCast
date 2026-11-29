@@ -37,6 +37,21 @@ pub struct Log {
     /// [ms, shape index or -1 hidden]
     pub shapes: Vec<[i64; 2]>,
     pub kinds: Vec<Shape>,
+    /// Shortcuts and special keys pressed: [ms, virtual key, modifiers (1 Ctrl, 2 Alt, 4 Shift, 8 Win)].
+    /// Plain typing is never kept (see [`keep_key`]).
+    pub keys: Vec<[i64; 3]>,
+}
+
+/// Whether a press shows as a key on screen: a shortcut (Ctrl, Alt or Win held) or a key that types
+/// nothing (Enter, Esc, Tab, Backspace, Delete, arrows, Home…, F-keys, Print Screen). Letters, digits
+/// and signs typed alone or with Shift are not kept: a password never reaches the file.
+pub fn keep_key(vk: u32, mods: u32) -> bool {
+    let modifier = matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0..=0xA5);
+    if modifier {
+        return false;
+    }
+    let special = matches!(vk, 0x08 | 0x09 | 0x0D | 0x1B | 0x21..=0x28 | 0x2C | 0x2D | 0x2E | 0x70..=0x87);
+    special || mods & (1 | 2 | 8) != 0
 }
 
 /// Where the recording's pixel (0, 0) is on the screen, and how screen px become recording px.
@@ -131,6 +146,35 @@ mod imp {
         Move(i64, i32, i32),
         Down(i64, usize, i32, i32),
         Up(i64, usize),
+        Key(i64, u32, u32),
+    }
+
+    /// The keys held now (repeats are not presses), and the modifiers among them.
+    static HELD: Mutex<[bool; 256]> = Mutex::new([false; 256]);
+
+    unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 {
+            // SAFETY: for WH_KEYBOARD_LL, lparam points at a KBDLLHOOKSTRUCT for this call.
+            let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+            let vk = (k.vkCode & 0xff) as usize;
+            let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+            if let Ok(mut held) = HELD.lock() {
+                let repeat = down && held[vk];
+                held[vk] = down;
+                let on = |a: usize, b: usize| held[a] || held[b];
+                let mods = u32::from(on(0xA2, 0xA3) || held[0x11]) | (u32::from(on(0xA4, 0xA5) || held[0x12]) << 1) | (u32::from(on(0xA0, 0xA1) || held[0x10]) << 2) | (u32::from(on(0x5B, 0x5C)) << 3);
+                if down
+                    && !repeat
+                    && super::keep_key(vk as u32, mods)
+                    && let Ok(s) = SINK.lock()
+                    && let Some(s) = s.as_ref()
+                {
+                    let _ = s.send(Ev::Key(qpc(), vk as u32, mods));
+                }
+            }
+        }
+        // SAFETY: passing the event on, as every hook must.
+        unsafe { CallNextHookEx(None, code, wparam, lparam) }
     }
 
     static SINK: Mutex<Option<Sender<Ev>>> = Mutex::new(None);
@@ -249,7 +293,7 @@ mod imp {
 
     /// Logs the cursor until `stop`, into `dir` (the shapes' PNGs) and the returned log. `frame` places
     /// the recording on the screen; for a window (`hwnd`), it follows the window.
-    pub fn run(dir: &Path, frame: Frame, hwnd: Option<isize>, size: (u32, u32), clock: Arc<RecClock>, stop: Arc<AtomicBool>) -> Log {
+    pub fn run(dir: &Path, frame: Frame, hwnd: Option<isize>, size: (u32, u32), clock: Arc<RecClock>, stop: Arc<AtomicBool>, keys: bool) -> Log {
         let (tx, rx) = channel::<Ev>();
         if let Ok(mut s) = SINK.lock() {
             *s = Some(tx);
@@ -270,6 +314,10 @@ mod imp {
             if let Err(err) = &hk {
                 log::warn!("cursor: no mouse hook ({err}): positions only, no clicks");
             }
+            if let Ok(mut held) = HELD.lock() {
+                *held = [false; 256];
+            }
+            let kk = if keys { SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_hook), module.map(Into::into), 0).ok() } else { None };
             let timer = SetTimer(None, 0, 33, None);
             let ms = |at: i64| clock.rec_us(at).map(|us| us / 1000);
             let mut msg = MSG::default();
@@ -357,10 +405,18 @@ mod imp {
                                 log.clicks.push(c);
                             }
                         }
+                        Ev::Key(at, vk, mods) => {
+                            if let Some(t) = ms(at) {
+                                log.keys.push([t, i64::from(vk), i64::from(mods)]);
+                            }
+                        }
                     }
                 }
             }
             if let Ok(h) = hk {
+                let _ = UnhookWindowsHookEx(h);
+            }
+            if let Some(h) = kk {
                 let _ = UnhookWindowsHookEx(h);
             }
             let _ = KillTimer(None, timer);
@@ -420,5 +476,14 @@ mod tests {
         assert_eq!(rgba[7], 127);
         assert_eq!(rgba[11], 0);
         assert_eq!(&rgba[12..16], &[0, 0, 0, 255], "an inverting pixel is opaque black");
+    }
+
+    #[test]
+    fn only_shortcuts_and_special_keys_are_kept() {
+        assert!(keep_key(0x43, 1), "Ctrl+C");
+        assert!(keep_key(0x0D, 0) && keep_key(0x25, 0) && keep_key(0x74, 4), "Enter, ←, Shift+F5");
+        assert!(!keep_key(0x41, 0) && !keep_key(0x41, 4) && !keep_key(0x31, 0) && !keep_key(0x20, 0), "a, A, 1, space: typing");
+        assert!(!keep_key(0xA2, 1), "Ctrl alone");
+        assert!(keep_key(0x53, 8), "Win+S");
     }
 }

@@ -169,8 +169,13 @@ body.ed-body { margin: 0; width: 100%; height: 100%; overflow: hidden; backgroun
 }
 
 /* the timeline: the ruler, the picture, the zooms, the cuts */
-.ed-tl { grid-area: tl; position: relative; border-radius: 14px; background: var(--ink1); overflow: hidden; }
-.ed-tl-inner { position: absolute; inset: 0 16px; }
+.ed-tl { grid-area: tl; position: relative; border-radius: 14px; background: var(--ink1); overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; scrollbar-color: var(--l2) transparent; }
+.ed-tl-inner { position: absolute; left: 16px; top: 0; bottom: 0; }
+.ed-tl-inner::after { content: ""; position: absolute; top: 0; right: -16px; width: 16px; height: 1px; }
+.ed-tlzoom { display: flex; align-items: center; height: 28px; margin-left: 10px; border: 1px solid var(--l1); }
+.ed-tlzoom button { display: grid; place-items: center; width: 26px; height: 100%; padding: 0; border: 0; background: none; font: 400 15px/1 var(--mono); color: var(--ash); cursor: pointer; }
+.ed-tlzoom button:hover { color: var(--paper); background: var(--ink2); }
+.ed-tlzoom span { min-width: 34px; font: 400 11px var(--mono); text-align: center; color: var(--ash); }
 .ed-ruler { position: absolute; left: 0; right: 0; top: 0; height: 28px; cursor: pointer; }
 .ed-ruler span { position: absolute; top: 9px; transform: translateX(-50%); font: 400 10px var(--mono); color: var(--ash); white-space: nowrap; pointer-events: none; }
 .ed-ruler i { position: absolute; bottom: 0; width: 1px; height: 6px; background: var(--l2); pointer-events: none; }
@@ -230,6 +235,8 @@ body.ed-body { margin: 0; width: 100%; height: 100%; overflow: hidden; backgroun
 .ed-sub-x:hover { background: var(--ink3); color: var(--paper); }
 .ed-sub-x .ico { width: 8px; height: 8px; }
 .ed-link.inline { display: inline; margin: 0; font-size: 11px; }
+.ed-card { display: flex; flex-direction: column; gap: 6px; margin: 2px 0 4px 24px; }
+.ed-card .ed-input { margin: 0; }
 .ed-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .ed-chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid var(--l2); border-radius: 14px; background: none; font-size: 12px; color: var(--paper); cursor: pointer; white-space: nowrap; transition: border-color 120ms linear; }
 .ed-chip:hover { border-color: var(--ash); }

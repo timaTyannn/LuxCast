@@ -35,6 +35,8 @@ pub struct Settings {
     pub camera: bool,
     /// Which camera (a device id); empty = the first one.
     pub camera_device: String,
+    /// Shortcuts and special keys logged while recording, for «keys on screen» (never plain typing).
+    pub keys: bool,
     /// Looks saved in the editor under a name (at most 20).
     pub presets: Vec<Preset>,
     /// Speech to text for the subtitles: `local` (whisper.cpp here), `openai`, `groq` or `custom`.
@@ -75,6 +77,7 @@ impl Default for Settings {
             mic_device: String::new(),
             camera: false,
             camera_device: String::new(),
+            keys: true,
             presets: Vec::new(),
             stt_mode: "local".into(),
             stt_model: "base".into(),

@@ -379,7 +379,8 @@ fn begin<R: Runtime>(app: &AppHandle<R>, t: &Target) -> Result<(), String> {
         }
     }
     let name = format!("{} {}", crate::i18n::t("Запись", "Recording"), stamp());
-    let req = Request { id: id.clone(), name, dir: dir.clone(), kind: t.mode.clone(), source, origin, fps: s.fps, system_audio: t.system_audio, mic: t.mic.clone(), camera: t.camera.clone() };
+    let req =
+        Request { id: id.clone(), name, dir: dir.clone(), kind: t.mode.clone(), source, origin, fps: s.fps, system_audio: t.system_audio, mic: t.mic.clone(), camera: t.camera.clone(), keys: s.keys };
     let handle = app.clone();
     let recorder = Recorder::start(req, move |status| {
         let mut st = handle.state::<Recording>().state();

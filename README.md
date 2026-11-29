@@ -33,6 +33,10 @@ makes no network requests.
   and shown in a corner, round or square; your voice recorded over the video in the editor; the frame
   turned in 3D; looks saved under a name (and four that come with it); subtitles from speech, corrected
   in place, drawn into the video and saved as .srt; 16:9, 9:16, 1:1, 4:3 or as recorded.
+- **For how-to videos.** Shortcuts shown on screen as keycaps (only shortcuts and keys that type
+  nothing are logged, never plain typing), parts of the screen hidden under a mosaic for their time,
+  a title card at the start and at the end, a timeline that zooms (Ctrl + wheel), and the finished
+  video copied to the clipboard to paste into a chat.
 - **Subtitles, your way.** Locally with whisper.cpp (its program and a model are downloaded once, on
   your click, from GitHub and Hugging Face; nothing leaves the PC), or with your own key for OpenAI,
   Groq or any service with OpenAI's speech-to-text address (a server of your own too). Keys are kept
@@ -81,7 +85,8 @@ Windows 11) and a video card with DirectX 12 for the editor (WebGPU).
 | the editor | `Space` | play, pause |
 | the editor | `←` `→` (`Shift`: a second) | a frame back, forward |
 | the editor | `Z`, `X` | a zoom here, cut a second out here |
-| the editor | `S`, `N` | a 2× speed here, a note here |
+| the editor | `S`, `N`, `V` | a 2× speed here, a note here, record your voice |
+| the editor | `Ctrl` + wheel | zoom the timeline |
 | the editor | `Del` | remove the chosen zoom or cut |
 | the editor | `Ctrl+Z`, `Ctrl+Y` | undo, redo |
 | the editor | `Ctrl+E` | export |

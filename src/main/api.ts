@@ -15,6 +15,7 @@ export interface Settings {
   mic_device: string;
   camera: boolean;
   camera_device: string;
+  keys: boolean;
   stt_mode: "local" | "openai" | "groq" | "custom";
   stt_model: string;
   stt_lang: "auto" | "ru" | "en";
@@ -110,6 +111,7 @@ let demo: View = {
     mic_device: "",
     camera: false,
     camera_device: "",
+    keys: true,
     stt_mode: "local",
     stt_model: "base",
     stt_lang: "auto",

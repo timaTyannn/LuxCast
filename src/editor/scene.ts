@@ -3,7 +3,7 @@
  * sits, what the camera sees, the cursor and the click rings. The preview and the export both build
  * their frames here.
  */
-import { apply3, areaOf, bounce, camera, frameRect, idleFade, invert3, NOTE_COLORS, noteAlpha, pathAt, rateAt, shapeAt, squareToQuad, tiltQuad, type CursorLog, type Meta, type Note, type Project } from "./model.ts";
+import { apply3, areaOf, bounce, camera, frameRect, idleFade, invert3, keyAt, NOTE_COLORS, noteAlpha, pathAt, rateAt, shapeAt, squareToQuad, tiltQuad, type CursorLog, type Meta, type Note, type Project } from "./model.ts";
 import type { Scene, Sprite } from "./render.ts";
 
 /** A cursor shape's place in the atlas and its size and hot spot (recording px). */
@@ -32,6 +32,93 @@ function sizeOf(src: CanvasImageSource): [number, number] {
   if (typeof VideoFrame !== "undefined" && src instanceof VideoFrame) return [src.displayWidth, src.displayHeight];
   const s = src as { width: number; height: number };
   return [Number(s.width) || 0, Number(s.height) || 0];
+}
+
+/**
+ * A title card at `local` seconds into it: the look's background, no recording, the title and the line
+ * under it on a dark plate, fading in and out (0.4 s).
+ */
+export function cardScene(W: number, H: number, card: { title: string; sub: string; dur: number }, local: number): Scene {
+  const alpha = Math.max(0, Math.min(1, local / 0.4, (card.dur - local) / 0.4));
+  const off = { x: -10, y: -10, w: 1, h: 1, r: 0 };
+  return {
+    W,
+    H,
+    frame: off,
+    shadow: 0,
+    crop: { x: 0, y: 0, w: 1, h: 1 },
+    cropBefore: { x: 0, y: 0, w: 1, h: 1 },
+    blurSteps: 1,
+    hinv: invert3(squareToQuad([[-10, -10], [-9, -10], [-9, -9], [-10, -9]])),
+    blurs: [],
+    sprites: [],
+    layer: (g) => {
+      const u = H / 1080;
+      g.save();
+      g.globalAlpha = alpha;
+      const ts = 78 * u;
+      const ss = 34 * u;
+      g.font = `600 ${ts}px "LM Text", "Segoe UI", sans-serif`;
+      const tw = Math.min(W * 0.86, g.measureText(card.title).width);
+      g.font = `400 ${ss}px "LM Text", "Segoe UI", sans-serif`;
+      const sw = card.sub ? Math.min(W * 0.86, g.measureText(card.sub).width) : 0;
+      const pw = Math.max(tw, sw) + 120 * u;
+      const ph = ts * 1.25 + (card.sub ? ss * 1.6 : 0) + 90 * u;
+      const x = (W - pw) / 2;
+      const y = (H - ph) / 2;
+      g.fillStyle = "rgba(11, 11, 11, 0.55)";
+      g.beginPath();
+      g.roundRect(x, y, pw, ph, 28 * u);
+      g.fill();
+      g.textAlign = "center";
+      g.textBaseline = "top";
+      g.fillStyle = "#EDE8E1";
+      g.font = `600 ${ts}px "LM Text", "Segoe UI", sans-serif`;
+      g.fillText(card.title, W / 2, y + 45 * u, W * 0.86);
+      if (card.sub) {
+        g.fillStyle = "rgba(237, 232, 225, 0.72)";
+        g.font = `400 ${ss}px "LM Text", "Segoe UI", sans-serif`;
+        g.fillText(card.sub, W / 2, y + 45 * u + ts * 1.25 + ss * 0.3, W * 0.86);
+      }
+      g.restore();
+    },
+  };
+}
+
+/** Keycaps as Lux draws them (LUX/Button key): a paper face, ink letters in the mono face, the lip under it. */
+function drawKeys(g: OffscreenCanvasRenderingContext2D, caps: string[], alpha: number, W: number, H: number, lift: number): void {
+  const u = H / 1080;
+  const h = 46 * u;
+  const lip = 6 * u;
+  const gap = 10 * u;
+  g.save();
+  g.globalAlpha = alpha;
+  g.font = `700 ${20 * u}px "LM Mono", "Cascadia Mono", Consolas, monospace`;
+  const widths = caps.map((c) => Math.max(h, g.measureText(c).width + 30 * u));
+  const total = widths.reduce((a, b) => a + b, 0) + gap * (caps.length - 1);
+  let x = (W - total) / 2;
+  const y = H - H * 0.06 - h - lip - lift;
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  caps.forEach((c, i) => {
+    const w = widths[i];
+    g.shadowColor = "rgba(0, 0, 0, 0.4)";
+    g.shadowBlur = 14 * u;
+    g.shadowOffsetY = 4 * u;
+    g.fillStyle = "#B9B3AA";
+    g.beginPath();
+    g.roundRect(x, y + lip, w, h, 8 * u);
+    g.fill();
+    g.shadowColor = "transparent";
+    g.fillStyle = "#EDE8E1";
+    g.beginPath();
+    g.roundRect(x, y, w, h, 8 * u);
+    g.fill();
+    g.fillStyle = "#0B0B0B";
+    g.fillText(c, x + w / 2, y + h / 2 + u);
+    x += w + gap;
+  });
+  g.restore();
 }
 
 /** The subtitle line, wrapped to 84 % of the width, on a dark plate at the bottom (or the top). */
@@ -229,12 +316,18 @@ export function sceneAt(t: number, W: number, H: number, c: Ctx, fps = 60): Scen
     }
   }
   // the notes (inside the recording's frame) and the camera's picture (in its corner), on the 2D layer
-  const notes = p.notes.map((n) => [n, noteAlpha(n, t)] as const).filter(([, a]) => a > 0.01);
+  const all = p.notes.map((n) => [n, noteAlpha(n, t)] as const).filter(([, a]) => a > 0.01);
+  // the hidden parts go to the shader (a mosaic under the picture), the rest to the 2D layer
+  const notes = all.filter(([n]) => n.kind !== "blur");
+  const blurs = all
+    .filter(([n]) => n.kind === "blur")
+    .map(([n]): [number, number, number, number] => [Math.min(n.x, n.x2) / meta.w, Math.min(n.y, n.y2) / meta.h, Math.max(n.x, n.x2) / meta.w, Math.max(n.y, n.y2) / meta.h]);
   const camSrc = look.camShow && c.camFrame ? c.camFrame(t) : null;
   const unit = H / 1080;
   const subs = look.subShow ? p.subtitles.filter((s) => t >= s.t0 && t < s.t1 && s.text.trim()) : [];
+  const key = look.keysShow ? keyAt(log, ms) : null;
   const layer =
-    notes.length || camSrc || subs.length
+    notes.length || camSrc || subs.length || key
       ? (g: OffscreenCanvasRenderingContext2D): void => {
           if (notes.length) {
             g.save();
@@ -283,6 +376,8 @@ export function sceneAt(t: number, W: number, H: number, c: Ctx, fps = 60): Scen
             }
           }
           if (subs.length) drawSubs(g, subs.map((s) => s.text.trim()).join(" "), W, H, look.subSize, look.subPos);
+          // the keys above the subtitles when both are at the bottom
+          if (key) drawKeys(g, key.caps, key.alpha, W, H, subs.length && look.subPos === "bottom" ? look.subSize * H * 2.6 : 0);
         }
       : null;
   return {
@@ -290,6 +385,7 @@ export function sceneAt(t: number, W: number, H: number, c: Ctx, fps = 60): Scen
     H,
     layer,
     hinv: invert3(hm),
+    blurs,
     frame: fr,
     shadow: look.shadow,
     crop: view,

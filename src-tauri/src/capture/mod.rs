@@ -75,6 +75,8 @@ pub struct Request {
     pub mic: Option<String>,
     /// The camera (a device id, empty = the first one), or none.
     pub camera: Option<String>,
+    /// Shortcuts and special keys logged for «keys on screen».
+    pub keys: bool,
 }
 
 /// What a recording tells the app while it goes.
@@ -199,7 +201,8 @@ mod imp {
                     };
                     let (dir, cclock, cstop) = (rec.req.dir.clone(), Arc::clone(&rec.clock), Arc::clone(&rec.stop));
                     let size = rec.size;
-                    rec.cursor = std::thread::Builder::new().name("luxcast-cursor".into()).spawn(move || cursor::run(&dir, frame, hwnd, size, cclock, cstop)).ok();
+                    let keys = rec.req.keys;
+                    rec.cursor = std::thread::Builder::new().name("luxcast-cursor".into()).spawn(move || cursor::run(&dir, frame, hwnd, size, cclock, cstop, keys)).ok();
                     Ok(rec)
                 }
                 Ok(video::Event::Failed(err)) => {
@@ -375,7 +378,7 @@ mod real {
         let _ = crate::i18n::current();
         let dir = std::env::temp_dir().join(format!("luxcast-real-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let req = Request { id: "test".into(), name: "test".into(), dir: dir.clone(), kind: kind.into(), source, origin: (0, 0), fps: 60, system_audio: true, mic: None, camera: None };
+        let req = Request { id: "test".into(), name: "test".into(), dir: dir.clone(), kind: kind.into(), source, origin: (0, 0), fps: 60, system_audio: true, mic: None, camera: None, keys: false };
         let warnings = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let w2 = std::sync::Arc::clone(&warnings);
         let started = std::time::Instant::now();

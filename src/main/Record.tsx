@@ -111,6 +111,12 @@ export function RecordTab(props: {
         </Section>
 
         <Section>
+          <Label>{t("keysLabel")}</Label>
+          <Check checked={s.keys} label={t("keysOnScreen")} onChange={(v) => void change({ keys: v })} />
+          <p className="mt-0 mb-0 pl-6 text-[11px] text-ash">{t("keysOnScreenLine")}</p>
+        </Section>
+
+        <Section>
           <Label>{t("picture")}</Label>
           <div className="flex h-[26px] items-center justify-between gap-3">
             <span className="text-[13px]">{t("fps")}</span>
