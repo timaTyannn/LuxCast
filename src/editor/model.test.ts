@@ -1,6 +1,6 @@
 /** The editor's model (`bun test`). */
 import { describe, expect, test } from "bun:test";
-import { apply3, areaOf, bounce, invert3, squareToQuad, tiltQuad, camera, clampCam, cropOf, cutAt, noteAlpha, noteOf, normalizeSpeeds, pieces, rateAt, speedOf, DEFAULT_LOOK, followCentres, frameRect, idleFade, keptRanges, lookOf, mix, normalizeCuts, outDuration, outSize, panEase, pathAt, planZooms, projectOf, rampOf, shapeAt, smoothPath, spring, styleOf, toRecording, toVideo, zoomEase, type CursorLog, type Meta, type Zoom } from "./model.ts";
+import { apply3, areaOf, srtOf, bounce, invert3, squareToQuad, tiltQuad, camera, clampCam, cropOf, cutAt, noteAlpha, noteOf, normalizeSpeeds, pieces, rateAt, speedOf, DEFAULT_LOOK, followCentres, frameRect, idleFade, keptRanges, lookOf, mix, normalizeCuts, outDuration, outSize, panEase, pathAt, planZooms, projectOf, rampOf, shapeAt, smoothPath, spring, styleOf, toRecording, toVideo, zoomEase, type CursorLog, type Meta, type Zoom } from "./model.ts";
 
 const meta: Meta = { id: "1", name: "Запись", created: 0, source: "area", w: 1920, h: 1080, fps: 60, duration_ms: 60_000, system_audio: true, mic: false };
 const log = (clicks: CursorLog["clicks"], moves: CursorLog["moves"] = []): CursorLog => ({ version: 1, w: 1920, h: 1080, moves, clicks, shapes: [[0, 0], [5000, -1], [6000, 1]], kinds: [] });
@@ -154,7 +154,7 @@ describe("the project", () => {
     const l = lookOf({ bg: "image:bg-1.png", padding: 5, aspect: "21:9", cursorShow: "yes" });
     expect([l.bg, l.padding, l.aspect, l.cursorShow]).toEqual(["image:bg-1.png", 0.2, "auto", true]);
     expect(lookOf({ bg: "image:../x" }).bg).toBe(DEFAULT_LOOK.bg);
-    expect(Object.keys(styleOf(DEFAULT_LOOK)).length).toBe(18);
+    expect(Object.keys(styleOf(DEFAULT_LOOK)).length).toBe(21);
   });
   test("a saved project is read back inside the recording", () => {
     const p = projectOf({ name: " Демо ", zooms: [{ id: 1, t0: 1, t1: 99, z: 9, cx: 5000, cy: 10, follow: 1 }, { t0: 5, t1: 5.1 }], cuts: [{ id: 1, t0: 0, t1: 2 }], volume: { system: 3 } }, meta, { radius: 20 });
@@ -269,5 +269,23 @@ describe("the 3D tilt", () => {
       expect(bu).toBeCloseTo(u, 6);
       expect(bv).toBeCloseTo(v, 6);
     });
+  });
+});
+
+describe("subtitles", () => {
+  test("SubRip on the video's time: cuts left out, speeds applied, lines inside a cut gone", () => {
+    const srt = srtOf(
+      {
+        subtitles: [
+          { id: 2, t0: 12, t1: 14, text: " вторая " },
+          { id: 1, t0: 1, t1: 2.5, text: "первая" },
+          { id: 3, t0: 5.2, t1: 5.8, text: "в вырезке" },
+        ],
+        cuts: [{ id: 1, t0: 5, t1: 6 }],
+        speeds: [{ id: 1, t0: 10, t1: 20, rate: 2 }],
+      },
+      60,
+    );
+    expect(srt).toBe("1\n00:00:01,000 --> 00:00:02,500\nпервая\n\n2\n00:00:10,000 --> 00:00:11,000\nвторая\n");
   });
 });

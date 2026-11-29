@@ -9,6 +9,7 @@ import { Icon, Kc } from "../common/ui.tsx";
 import { call, type View } from "./api.ts";
 import { Check, Label, LinkButton, Section } from "./parts.tsx";
 import { Programs } from "./Programs.tsx";
+import { Subtitles } from "./Subtitles.tsx";
 
 type Which = "key_record" | "key_open";
 type Listening = { which: Which; live: string; note: string } | null;
@@ -96,6 +97,7 @@ export function SettingsTab(props: { view: View; show: (v: View | null) => void;
         {keyRow("key_record", t("keyRecord"), view.key_record_ok)}
         {keyRow("key_open", t("keyOpen"), view.key_open_ok)}
         <Programs s={s} change={change} show={show} setError={setError} />
+        <Subtitles s={s} change={change} setError={setError} />
       </section>
 
       <aside className="flex w-[340px] flex-none flex-col overflow-y-auto border-l border-l1 bg-ink0/85 pt-5 pr-3 pb-4 pl-[22px] [scrollbar-gutter:stable]">

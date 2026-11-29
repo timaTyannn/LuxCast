@@ -6,7 +6,7 @@
  * makes the palette and the file).
  */
 import { invoke } from "@tauri-apps/api/core";
-import { areaOf, keptRanges, outDuration, outSize, pieces, toRecording, toVideo } from "./model.ts";
+import { areaOf, keptRanges, outDuration, outSize, pieces, srtOf, toRecording, toVideo } from "./model.ts";
 import type { Renderer } from "./render.ts";
 import { sceneAt, type Ctx } from "./scene.ts";
 
@@ -17,6 +17,8 @@ export interface Choice {
   fps: number;
   /** The sound evened out to −14 LUFS (MP4). */
   loudness: boolean;
+  /** The subtitles also as a .srt file beside the video. */
+  srt?: boolean;
 }
 
 export interface Done {
@@ -163,7 +165,7 @@ export async function runExport(r: Renderer, ctx: Ctx, id: string, choice: Choic
   const started = performance.now();
   const job = await invoke<{ job: string; path: string }>("export_begin", {
     id,
-    opts: { format: choice.format, w: W, h: H, fps, name: p.name, kept: pieces(p.cuts, dur, p.speeds), system: p.volume.system, mic: p.volume.mic, voices: p.voices.map((v) => ({ file: v.file, at: toVideo(v.t0, p.cuts, dur, p.speeds) })), voice: p.volume.voice, loudness: choice.loudness, loop: true },
+    opts: { format: choice.format, w: W, h: H, fps, name: p.name, kept: pieces(p.cuts, dur, p.speeds), system: p.volume.system, mic: p.volume.mic, voices: p.voices.map((v) => ({ file: v.file, at: toVideo(v.t0, p.cuts, dur, p.speeds) })), voice: p.volume.voice, loudness: choice.loudness, srt: choice.srt && p.subtitles.length ? srtOf(p, dur) : null, loop: true },
   });
   let failed: unknown = null;
   // waits end on the codecs' own events, never on timers (a hidden or minimised window slows timers

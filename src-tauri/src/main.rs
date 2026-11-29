@@ -22,11 +22,14 @@ mod i18n;
 mod library;
 mod loudness;
 mod monitors;
+mod net;
 mod paths;
 mod record;
+mod secret;
 mod selftest;
 mod settings;
 mod stretch;
+mod stt;
 mod tray;
 mod voice;
 mod win;
@@ -115,6 +118,11 @@ fn main() {
             presets_delete,
             voice_start,
             voice_stop,
+            stt_status,
+            stt_key,
+            stt_install,
+            stt_run,
+            editor_settings,
             export_track,
             export_samples,
             export_begin,
@@ -638,6 +646,133 @@ async fn voice_start(app: AppHandle, id: String) -> Result<String, String> {
     let dir = library::dir_of(&paths::recordings_dir(), &id).filter(|d| d.is_dir()).ok_or("no recording")?;
     let mic = app.state::<Store>().get().mic_device;
     tauri::async_runtime::spawn_blocking(move || voice::start(dir, mic)).await.map_err(|e| e.to_string())?
+}
+
+/// What the subtitles' recognizer is and has: the settings' choice, the local program and models
+/// downloaded, which services have a key kept.
+#[derive(Serialize)]
+struct SttStatus {
+    mode: String,
+    model: String,
+    lang: String,
+    base_url: String,
+    api_model: String,
+    local_bin: bool,
+    local_models: Vec<String>,
+    models: Vec<(String, u64)>,
+    keys: std::collections::BTreeMap<String, bool>,
+    busy: bool,
+}
+
+static STT_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn stt_status_of(s: &settings::Settings) -> SttStatus {
+    SttStatus {
+        mode: s.stt_mode.clone(),
+        model: s.stt_model.clone(),
+        lang: s.stt_lang.clone(),
+        base_url: s.stt_base_url.clone(),
+        api_model: s.stt_api_model.clone(),
+        local_bin: stt::cli().is_some(),
+        local_models: stt::MODELS.iter().filter(|(m, _)| stt::model_path(m).is_file()).map(|(m, _)| (*m).to_owned()).collect(),
+        models: stt::MODELS.iter().map(|(m, b)| ((*m).to_owned(), *b)).collect(),
+        keys: ["openai", "groq", "custom"].iter().map(|p| ((*p).to_owned(), secret::get(&format!("stt-{p}")).is_some())).collect(),
+        busy: STT_BUSY.load(std::sync::atomic::Ordering::SeqCst),
+    }
+}
+
+#[tauri::command]
+fn stt_status(app: AppHandle) -> SttStatus {
+    stt_status_of(&app.state::<Store>().get())
+}
+
+/// A service's key kept by Windows (empty: taken away).
+#[tauri::command]
+fn stt_key(app: AppHandle, provider: String, key: String) -> Result<SttStatus, String> {
+    if !matches!(provider.as_str(), "openai" | "groq" | "custom") {
+        return Err("no such service".into());
+    }
+    secret::set(&format!("stt-{provider}"), key.trim())?;
+    Ok(stt_status_of(&app.state::<Store>().get()))
+}
+
+/// «Download»: the local recognizer's program and the chosen model, the progress on `luxcast://stt`.
+#[tauri::command]
+async fn stt_install(app: AppHandle) -> Result<SttStatus, String> {
+    if STT_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return Err(i18n::t("Распознаватель уже занят", "The recognizer is busy").into());
+    }
+    let a = app.clone();
+    let model = app.state::<Store>().get().stt_model;
+    let r = tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        {
+            stt::install(&model, &|stage, got, total| {
+                let _ = a.emit("luxcast://stt", serde_json::json!({ "stage": stage, "got": got, "total": total }));
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (a, model);
+            Err::<(), String>("Windows only".into())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string());
+    STT_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+    r??;
+    Ok(stt_status_of(&app.state::<Store>().get()))
+}
+
+/// «Recognize speech»: the recording's sound (and its narration: file, recording second) to lines,
+/// the settings' way; the progress on `luxcast://stt`.
+#[tauri::command]
+async fn stt_run(app: AppHandle, id: String, voices: Vec<(String, f64)>) -> Result<Vec<stt::Seg>, String> {
+    let dir = library::dir_of(&paths::recordings_dir(), &id).filter(|d| d.is_dir()).ok_or("no recording")?;
+    if STT_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return Err(i18n::t("Распознаватель уже занят", "The recognizer is busy").into());
+    }
+    let s = app.state::<Store>().get();
+    let a = app.clone();
+    let r = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<stt::Seg>, String> {
+        let x = stt::sound_16k(&dir, &voices);
+        if x.iter().all(|v| v.abs() < 1e-3) {
+            return Err(i18n::t("В записи нет звука", "The recording has no sound").into());
+        }
+        let progress = |p: u64| {
+            let _ = a.emit("luxcast://stt", serde_json::json!({ "stage": "run", "got": p, "total": 100 }));
+        };
+        #[cfg(windows)]
+        {
+            if s.stt_mode == "local" {
+                return stt::run_local(&x, &s.stt_model, &s.stt_lang, &progress);
+            }
+            let (base, model) = stt::endpoint(&s.stt_mode, &s.stt_base_url, &s.stt_api_model).ok_or_else(|| i18n::t("Не указан адрес сервиса", "No service address").to_owned())?;
+            let key = secret::get(&format!("stt-{}", s.stt_mode)).unwrap_or_default();
+            if key.is_empty() && s.stt_mode != "custom" {
+                return Err(i18n::t("Нет ключа: задай его в настройках LuxCast", "No key: set it in LuxCast's settings").into());
+            }
+            stt::run_api(&x, &base, &model, &key, &s.stt_lang, &progress)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (s, progress);
+            Err("Windows only".into())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string());
+    STT_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+    let segs = r??;
+    log::info!("stt: {} lines", segs.len());
+    Ok(segs)
+}
+
+/// The editor's «Set up»: the main window on its settings.
+#[tauri::command]
+async fn editor_settings(app: AppHandle) {
+    let a = app.clone();
+    let _ = app.run_on_main_thread(move || open_settings(&a));
 }
 
 /// The narration stopped: its file and length.

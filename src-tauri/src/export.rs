@@ -33,6 +33,9 @@ pub struct Opts {
     /// The sound evened out to −14 LUFS (loudness.rs).
     #[serde(default)]
     pub loudness: bool,
+    /// Subtitles (SubRip text) to write beside the video, `<name>.srt`.
+    #[serde(default)]
+    pub srt: Option<String>,
     /// GIF: play again and again.
     #[serde(default = "yes")]
     pub r#loop: bool,
@@ -305,6 +308,11 @@ pub fn finish(job: &str) -> Result<Done, String> {
         let _ = std::fs::remove_file(&j.out);
         return Err(err);
     }
+    if let Some(srt) = j.opts.srt.as_ref().filter(|s| !s.trim().is_empty() && s.len() < 4_000_000)
+        && let Err(err) = std::fs::write(j.out.with_extension("srt"), srt)
+    {
+        log::warn!("export: no .srt: {err}");
+    }
     let bytes = std::fs::metadata(&j.out).map(|m| m.len()).unwrap_or(0);
     Ok(Done { path: j.out.to_string_lossy().into_owned(), bytes })
 }
@@ -498,8 +506,21 @@ mod tests {
         let rec = dir.join("rec");
         std::fs::create_dir_all(&rec).unwrap();
         std::fs::write(rec.join("meta.json"), "{}").unwrap();
-        let o =
-            Opts { format: "gif".into(), w: 32, h: 16, fps: 15, name: "t".into(), kept: vec![vec![0.0, 1.0]], system: 1.0, mic: 1.0, voices: Vec::new(), voice: 1.0, loudness: false, r#loop: true };
+        let o = Opts {
+            format: "gif".into(),
+            w: 32,
+            h: 16,
+            fps: 15,
+            name: "t".into(),
+            kept: vec![vec![0.0, 1.0]],
+            system: 1.0,
+            mic: 1.0,
+            voices: Vec::new(),
+            voice: 1.0,
+            loudness: false,
+            srt: None,
+            r#loop: true,
+        };
         let s = begin(&rec, &dir, o).unwrap();
         for i in 0..3u8 {
             gif_frame(&s.job, vec![i * 80; 32 * 16 * 4]).unwrap();

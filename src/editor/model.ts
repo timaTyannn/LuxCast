@@ -111,6 +111,14 @@ export interface Note {
 
 export type CamCorner = "tl" | "tr" | "bl" | "br";
 
+/** A subtitle line: from, to (recording seconds), what is said. */
+export interface Sub {
+  id: number;
+  t0: number;
+  t1: number;
+  text: string;
+}
+
 /**
  * Narration recorded in the editor: `voice-<n>.wav`, starting with the recording's moment `t0` and
  * playing at its own pace (as long as it was spoken: `t1` − `t0` of the recording when it was made).
@@ -170,6 +178,10 @@ export interface Look {
   camRound: boolean;
   /** The frame turned in 3D, as if seen from the side: 0 (flat) … 1. */
   tilt: number;
+  /** The subtitles drawn into the video, their height (a share of the frame's), at the bottom or the top. */
+  subShow: boolean;
+  subSize: number;
+  subPos: "bottom" | "top";
 }
 
 export interface Project {
@@ -186,6 +198,7 @@ export interface Project {
   speeds: Speed[];
   notes: Note[];
   voices: Voice[];
+  subtitles: Sub[];
 }
 
 export const DEFAULT_LOOK: Look = {
@@ -207,10 +220,13 @@ export const DEFAULT_LOOK: Look = {
   camSize: 0.26,
   camRound: true,
   tilt: 0,
+  subShow: true,
+  subSize: 0.042,
+  subPos: "bottom",
 };
 
 /** The look's keys the settings keep as «the last style» (simple values only). */
-export const STYLE_KEYS: Array<keyof Look> = ["bg", "padding", "radius", "shadow", "cursorSize", "cursorSmooth", "cursorShow", "cursorHide", "clickRing", "clickBounce", "zoomDepth", "aspect", "motionBlur", "camShow", "camCorner", "camSize", "camRound", "tilt"];
+export const STYLE_KEYS: Array<keyof Look> = ["bg", "padding", "radius", "shadow", "cursorSize", "cursorSmooth", "cursorShow", "cursorHide", "clickRing", "clickBounce", "zoomDepth", "aspect", "motionBlur", "camShow", "camCorner", "camSize", "camRound", "tilt", "subShow", "subSize", "subPos"];
 
 const clamp = (v: number, a: number, b: number): number => Math.min(Math.max(v, a), b);
 const num = (v: unknown, d: number, a: number, b: number): number => (typeof v === "number" && Number.isFinite(v) ? clamp(v, a, b) : d);
@@ -241,7 +257,24 @@ export function lookOf(raw: unknown): Look {
     camSize: num(r.camSize, d.camSize, 0.12, 0.5),
     camRound: bool(r.camRound, d.camRound),
     tilt: num(r.tilt, d.tilt, 0, 1),
+    subShow: bool(r.subShow, d.subShow),
+    subSize: num(r.subSize, d.subSize, 0.02, 0.09),
+    subPos: r.subPos === "top" ? "top" : "bottom",
   };
+}
+
+/** SubRip text of the subtitles on the video's time (the cuts left out, the speeds applied); lines inside a cut go. */
+export function srtOf(p: { subtitles: Sub[]; cuts: Cut[]; speeds: Speed[] }, dur: number): string {
+  const stamp = (s: number): string => {
+    const ms = Math.max(0, Math.round(s * 1000));
+    const p2 = (n: number, w = 2): string => String(n).padStart(w, "0");
+    return `${p2(Math.floor(ms / 3_600_000))}:${p2(Math.floor(ms / 60_000) % 60)}:${p2(Math.floor(ms / 1000) % 60)},${p2(ms % 1000, 3)}`;
+  };
+  const lines = [...p.subtitles]
+    .sort((a, b) => a.t0 - b.t0)
+    .map((s) => ({ a: toVideo(s.t0, p.cuts, dur, p.speeds), b: toVideo(s.t1, p.cuts, dur, p.speeds), text: s.text.trim() }))
+    .filter((l) => l.text && l.b - l.a >= 0.2);
+  return lines.map((l, i) => `${i + 1}\n${stamp(l.a)} --> ${stamp(l.b)}\n${l.text}\n`).join("\n");
 }
 
 /** The nearest speed LuxCast offers. */
@@ -359,6 +392,11 @@ export function projectOf(raw: unknown, meta: Meta, style: unknown): Project {
       ? (r!.voices as Voice[])
           .filter((v) => v && typeof v.file === "string" && /^voice-\d{1,20}\.wav$/.test(v.file) && Number.isFinite(v.t0) && Number.isFinite(v.t1) && v.t1 > v.t0)
           .map((v, i) => ({ id: Number.isFinite(v.id) ? v.id : i + 1, t0: clamp(v.t0, 0, dur), t1: clamp(v.t1, 0, dur + 3600), file: v.file }))
+      : [],
+    subtitles: Array.isArray(r?.subtitles)
+      ? (r!.subtitles as Sub[])
+          .filter((s) => s && typeof s.text === "string" && Number.isFinite(s.t0) && Number.isFinite(s.t1) && s.t1 > s.t0)
+          .map((s, i) => ({ id: Number.isFinite(s.id) ? s.id : i + 1, t0: clamp(s.t0, 0, dur), t1: clamp(s.t1, 0, dur), text: s.text.slice(0, 500) }))
       : [],
   };
 }

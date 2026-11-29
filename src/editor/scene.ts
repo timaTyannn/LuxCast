@@ -34,6 +34,41 @@ function sizeOf(src: CanvasImageSource): [number, number] {
   return [Number(s.width) || 0, Number(s.height) || 0];
 }
 
+/** The subtitle line, wrapped to 84 % of the width, on a dark plate at the bottom (or the top). */
+function drawSubs(g: OffscreenCanvasRenderingContext2D, text: string, W: number, H: number, share: number, pos: "bottom" | "top"): void {
+  const size = share * H;
+  g.save();
+  g.font = `500 ${size}px "LM Text", "Segoe UI", sans-serif`;
+  const max = W * 0.84;
+  const lines: string[] = [];
+  let line = "";
+  for (const word of text.split(/\s+/)) {
+    const next = line ? `${line} ${word}` : word;
+    if (line && g.measureText(next).width > max) {
+      lines.push(line);
+      line = word;
+    } else line = next;
+  }
+  if (line) lines.push(line);
+  const shown = lines.slice(-3);
+  const lh = size * 1.28;
+  const padX = size * 0.6;
+  const padY = size * 0.38;
+  const bw = Math.min(W * 0.92, Math.max(...shown.map((l) => g.measureText(l).width)) + 2 * padX);
+  const bh = shown.length * lh + 2 * padY - (lh - size * 1.1);
+  const x = (W - bw) / 2;
+  const y = pos === "top" ? H * 0.05 : H - H * 0.06 - bh;
+  g.fillStyle = "rgba(11, 11, 11, 0.78)";
+  g.beginPath();
+  g.roundRect(x, y, bw, bh, size * 0.3);
+  g.fill();
+  g.fillStyle = "#EDE8E1";
+  g.textAlign = "center";
+  g.textBaseline = "top";
+  shown.forEach((l, i) => g.fillText(l, W / 2, y + padY + i * lh + size * 0.04));
+  g.restore();
+}
+
 /** A note on the 2D layer: `map` takes recording px to frame px, `k` frame px per recording px. */
 function drawNote(g: OffscreenCanvasRenderingContext2D, n: Note, alpha: number, map: (x: number, y: number) => [number, number], kAt: (x: number, y: number) => number, unit: number): void {
   const k = kAt(n.x, n.y);
@@ -197,8 +232,9 @@ export function sceneAt(t: number, W: number, H: number, c: Ctx, fps = 60): Scen
   const notes = p.notes.map((n) => [n, noteAlpha(n, t)] as const).filter(([, a]) => a > 0.01);
   const camSrc = look.camShow && c.camFrame ? c.camFrame(t) : null;
   const unit = H / 1080;
+  const subs = look.subShow ? p.subtitles.filter((s) => t >= s.t0 && t < s.t1 && s.text.trim()) : [];
   const layer =
-    notes.length || camSrc
+    notes.length || camSrc || subs.length
       ? (g: OffscreenCanvasRenderingContext2D): void => {
           if (notes.length) {
             g.save();
@@ -246,6 +282,7 @@ export function sceneAt(t: number, W: number, H: number, c: Ctx, fps = 60): Scen
               g.stroke();
             }
           }
+          if (subs.length) drawSubs(g, subs.map((s) => s.text.trim()).join(" "), W, H, look.subSize, look.subPos);
         }
       : null;
   return {

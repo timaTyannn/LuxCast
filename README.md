@@ -31,8 +31,12 @@ makes no network requests.
   faster or slower (0.25× to 4×, the voice keeps its pitch); notes on the picture (a caption, an arrow,
   a box) that stay on what they point at when the camera zooms; your webcam recorded beside the screen
   and shown in a corner, round or square; your voice recorded over the video in the editor; the frame
-  turned in 3D; looks saved under a name (and four that come with it); 16:9, 9:16, 1:1, 4:3 or as
-  recorded. Every change is saved by itself, and the look becomes the one new recordings start with.
+  turned in 3D; looks saved under a name (and four that come with it); subtitles from speech, corrected
+  in place, drawn into the video and saved as .srt; 16:9, 9:16, 1:1, 4:3 or as recorded.
+- **Subtitles, your way.** Locally with whisper.cpp (its program and a model are downloaded once, on
+  your click, from GitHub and Hugging Face; nothing leaves the PC), or with your own key for OpenAI,
+  Groq or any service with OpenAI's speech-to-text address (a server of your own too). Keys are kept
+  by Windows' Credential Manager, never in the settings file. Every change is saved by itself, and the look becomes the one new recordings start with.
 - **Export.** MP4 (H.264 and AAC; 720p, 1080p, 1440p or the recording's own size; 30 or 60 frames a
   second) or GIF (360p to 720p, 10 to 24 frames a second), faster than real time on the video card.
   The preview and the export use the same drawing, so the file is what you saw. The sound can be evened

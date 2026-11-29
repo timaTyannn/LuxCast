@@ -34,6 +34,10 @@
     "allow-presets-save",
     "allow-presets-delete",
     "allow-voice-start",
-    "allow-voice-stop"
+    "allow-voice-stop",
+    "allow-stt-status",
+    "allow-stt-run",
+    "allow-stt-install",
+    "allow-editor-settings"
   ]
 }

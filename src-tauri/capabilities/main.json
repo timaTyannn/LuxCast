@@ -31,6 +31,9 @@
     "allow-library-rename",
     "allow-library-delete",
     "allow-library-reveal",
-    "allow-editor-open"
+    "allow-editor-open",
+    "allow-stt-status",
+    "allow-stt-key",
+    "allow-stt-install"
   ]
 }

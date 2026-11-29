@@ -37,6 +37,15 @@ pub struct Settings {
     pub camera_device: String,
     /// Looks saved in the editor under a name (at most 20).
     pub presets: Vec<Preset>,
+    /// Speech to text for the subtitles: `local` (whisper.cpp here), `openai`, `groq` or `custom`.
+    pub stt_mode: String,
+    /// The local model: `base` or `small`.
+    pub stt_model: String,
+    /// `auto`, `ru` or `en`.
+    pub stt_lang: String,
+    /// `custom`: the service's address (…/v1) and model.
+    pub stt_base_url: String,
+    pub stt_api_model: String,
     /// Frames per second: 30 | 60.
     pub fps: u32,
     /// The 3-2-1 before the recording starts.
@@ -67,6 +76,11 @@ impl Default for Settings {
             camera: false,
             camera_device: String::new(),
             presets: Vec::new(),
+            stt_mode: "local".into(),
+            stt_model: "base".into(),
+            stt_lang: "auto".into(),
+            stt_base_url: String::new(),
+            stt_api_model: String::new(),
             fps: 60,
             countdown: true,
             last_rect: None,
@@ -151,6 +165,17 @@ pub fn sanitize(mut s: Settings) -> Settings {
         !p.name.is_empty() && style_ok(&p.style) && seen.insert(p.name.to_lowercase())
     });
     s.presets.truncate(20);
+    if !matches!(s.stt_mode.as_str(), "local" | "openai" | "groq" | "custom") {
+        s.stt_mode = "local".into();
+    }
+    if !crate::stt::MODELS.iter().any(|(m, _)| *m == s.stt_model) {
+        s.stt_model = "base".into();
+    }
+    if !matches!(s.stt_lang.as_str(), "auto" | "ru" | "en") {
+        s.stt_lang = "auto".into();
+    }
+    s.stt_base_url = s.stt_base_url.trim().chars().take(300).collect();
+    s.stt_api_model = s.stt_api_model.trim().chars().take(100).collect();
     if !matches!(s.apps_mode.as_str(), "all" | "except" | "only") {
         s.apps_mode = "all".into();
     }

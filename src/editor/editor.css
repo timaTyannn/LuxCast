@@ -221,6 +221,15 @@ body.ed-body { margin: 0; width: 100%; height: 100%; overflow: hidden; backgroun
 .ed-crop-box i[data-e="sw"] { left: 0; top: 100%; cursor: nesw-resize; }
 .ed-crop-box i[data-e="w"] { left: 0; top: 50%; cursor: ew-resize; }
 .ed-crop-bar { position: absolute; left: 50%; bottom: 14px; display: flex; gap: 8px; padding: 8px; border: 1px solid var(--l1); border-radius: 14px; background: rgba(11, 11, 11, 0.92); transform: translateX(-50%); box-shadow: var(--shadow); }
+.ed-subs { display: flex; flex-direction: column; gap: 4px; max-height: 260px; margin: 6px 0 4px; overflow-y: auto; scrollbar-width: thin; }
+.ed-sub { display: flex; align-items: center; gap: 6px; }
+.ed-sub-t { flex: none; width: 54px; padding: 0; border: 0; background: none; font: 400 11px var(--mono); color: var(--ash); text-align: left; cursor: pointer; }
+.ed-sub-t:hover { color: var(--paper); }
+.ed-sub-text { height: 28px; margin: 0; font-size: 12px; }
+.ed-sub-x { display: grid; place-items: center; flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--ash); cursor: pointer; }
+.ed-sub-x:hover { background: var(--ink3); color: var(--paper); }
+.ed-sub-x .ico { width: 8px; height: 8px; }
+.ed-link.inline { display: inline; margin: 0; font-size: 11px; }
 .ed-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .ed-chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid var(--l2); border-radius: 14px; background: none; font-size: 12px; color: var(--paper); cursor: pointer; white-space: nowrap; transition: border-color 120ms linear; }
 .ed-chip:hover { border-color: var(--ash); }

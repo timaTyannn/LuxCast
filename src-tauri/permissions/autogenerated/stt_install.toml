@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-stt-install"
+description = "Enables the stt_install command without any pre-configured scope."
+commands.allow = ["stt_install"]
+
+[[permission]]
+identifier = "deny-stt-install"
+description = "Denies the stt_install command without any pre-configured scope."
+commands.deny = ["stt_install"]

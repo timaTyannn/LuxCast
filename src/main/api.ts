@@ -15,6 +15,11 @@ export interface Settings {
   mic_device: string;
   camera: boolean;
   camera_device: string;
+  stt_mode: "local" | "openai" | "groq" | "custom";
+  stt_model: string;
+  stt_lang: "auto" | "ru" | "en";
+  stt_base_url: string;
+  stt_api_model: string;
   fps: 30 | 60;
   countdown: boolean;
   last_rect: [number, number, number, number] | null;
@@ -105,6 +110,11 @@ let demo: View = {
     mic_device: "",
     camera: false,
     camera_device: "",
+    stt_mode: "local",
+    stt_model: "base",
+    stt_lang: "auto",
+    stt_base_url: "",
+    stt_api_model: "",
     fps: 60,
     countdown: true,
     last_rect: null,
@@ -144,6 +154,8 @@ function demoCall<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (cmd === "library_list") return Promise.resolve(structuredClone(demoItems) as T);
   if (cmd === "library_delete") demoItems = demoItems.filter((i) => i.id !== a.id);
   if (cmd === "library_rename") demoItems = demoItems.map((i) => (i.id === a.id ? { ...i, name: String(a.name) } : i));
+  if (cmd === "stt_status")
+    return Promise.resolve({ mode: demo.settings.stt_mode, model: demo.settings.stt_model, lang: "auto", base_url: "", api_model: "", local_bin: false, local_models: [], models: [["base", 147951465], ["small", 487601967]], keys: { openai: false, groq: false, custom: false }, busy: false } as T);
   if (cmd === "cameras_list") return Promise.resolve([{ id: "c", name: "Logi C270 HD WebCam" }] satisfies Camera[] as T);
   if (cmd === "mics_list") return Promise.resolve([{ id: "a", name: "Микрофон (USB Audio)", default: true }, { id: "b", name: "Гарнитура", default: false }] satisfies Mic[] as T);
   if (cmd === "record_state") return Promise.resolve({ state: "idle", elapsed_ms: 0, at: Date.now(), mode: "", error: null, warn: null, id: null } satisfies RecordState as T);

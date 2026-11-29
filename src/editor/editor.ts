@@ -41,7 +41,9 @@ const redoStack: string[] = [];
 let saveTimer = 0;
 let exporting = false;
 let cancelExport = false;
-let lastChoice: Choice = { format: "mp4", height: 1080, fps: 60, loudness: true };
+let lastChoice: Choice = { format: "mp4", height: 1080, fps: 60, loudness: true, srt: true };
+/** The recognizer's work going: its share done, or none. */
+let sttRun: { pct: number } | null = null;
 /** The looks saved under a name (the settings' presets). */
 let presets: Array<{ name: string; style: Record<string, unknown> }> = [];
 let bgLib: string[] = [];
@@ -141,6 +143,13 @@ async function boot(): Promise<void> {
     syncSounds(false);
   });
   if (isTauri()) void listen<string>("luxcast://editor", (e) => void load(e.payload));
+  if (isTauri())
+    void listen<{ stage: string; got: number; total: number | null }>("luxcast://stt", (e) => {
+      if (!sttRun || e.payload.stage !== "run") return;
+      sttRun.pct = e.payload.total ? Math.round((e.payload.got / e.payload.total) * 100) : 0;
+      const el = side.querySelector(".ed-stt-run");
+      if (el) el.textContent = t("edSubsRunning", `${sttRun.pct}%`);
+    });
   await load(null);
 }
 
@@ -333,6 +342,89 @@ function buildHead(): void {
   head.append(left, right);
   head.setAttribute("data-tauri-drag-region", "");
   left.setAttribute("data-tauri-drag-region", "");
+}
+
+/** The side panel's «Subtitles»: recognize speech (the settings' way), then the lines to correct, how they show. */
+function buildSubs(): void {
+  if (!o) return;
+  const look = (): Project["look"] => P().look;
+  const su = section(t("edSubs"));
+  if (sttRun) {
+    su.append($("p", "ed-note ed-stt-run", esc(t("edSubsRunning", `${sttRun.pct}%`))));
+    return;
+  }
+  const recognize = $("button", `ed-btn ${P().subtitles.length ? "line" : "paper"}`, `${svg("edit", 13)}<span>${esc(P().subtitles.length ? t("edSubsAgain") : t("edSubsMake"))}</span>`) as HTMLButtonElement;
+  recognize.type = "button";
+  const how = $("p", "ed-note", "");
+  void invoke<{ mode: string; model: string; local_bin: boolean; local_models: string[]; keys: Record<string, boolean> }>("stt_status")
+    .then((st) => {
+      if (!st) return;
+      const ready = st.mode === "local" ? st.local_bin && st.local_models.includes(st.model) : st.mode === "custom" || !!st.keys[st.mode];
+      const name = st.mode === "local" ? t("edSubsLocal", st.model) : st.mode === "openai" ? "OpenAI" : st.mode === "groq" ? "Groq" : t("sttCustom");
+      how.innerHTML = `${esc(ready ? t("edSubsHow", name) : t("edSubsNotReady", name))} <button type="button" class="ed-link inline">${esc(t("edSubsSetup"))}</button>`;
+      how.querySelector("button")!.addEventListener("click", () => void invoke("editor_settings").catch(() => undefined));
+      recognize.disabled = !ready;
+    })
+    .catch(() => undefined);
+  recognize.addEventListener("click", () => {
+    if (!o || sttRun) return;
+    sttRun = { pct: 0 };
+    buildSide();
+    void invoke<Array<{ t0: number; t1: number; text: string }>>("stt_run", { id: o.info.id, voices: P().voices.map((v) => [v.file, v.t0]) })
+      .then((segs) => {
+        snapshot();
+        P().subtitles = segs.map((s, i) => ({ id: Date.now() + i, t0: s.t0, t1: s.t1, text: s.text }));
+        if (!segs.length) say(t("edSubsNone"));
+        commit();
+      })
+      .catch((e) => say(String(e), true))
+      .finally(() => {
+        sttRun = null;
+        buildSide();
+      });
+  });
+  su.append(recognize, how);
+  if (!P().subtitles.length) return;
+  // the lines: a click on the time goes there, the text is corrected in place
+  const list = $("div", "ed-subs");
+  let first = true;
+  for (const s of [...P().subtitles].sort((a, b) => a.t0 - b.t0)) {
+    const row = $("div", "ed-sub");
+    const at = $("button", "ed-sub-t", fmt(s.t0)) as HTMLButtonElement;
+    at.type = "button";
+    at.addEventListener("click", () => seek(s.t0 + 0.01));
+    const input = $("input", "ed-input ed-sub-text") as HTMLInputElement;
+    input.value = s.text;
+    input.addEventListener("input", () => {
+      if (first) snapshot();
+      first = false;
+      s.text = input.value;
+      commit();
+    });
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter" || e.key === "Escape") input.blur();
+    });
+    const x = $("button", "ed-sub-x", svg("x", 8)) as HTMLButtonElement;
+    x.type = "button";
+    x.title = t("edDelete");
+    x.addEventListener("click", () => {
+      snapshot();
+      P().subtitles = P().subtitles.filter((y) => y.id !== s.id);
+      buildSide();
+      commit();
+    });
+    row.append(at, input, x);
+    list.append(row);
+  }
+  su.append(list);
+  toggle(su, t("edSubsShow"), () => look().subShow, (v) => (look().subShow = v));
+  slider(su, t("edSubsSize"), 0.02, 0.09, () => look().subSize, (v) => (look().subSize = v), (v) => `${Math.round(v * 1080)}`);
+  segs(su, [["bottom", t("edSubsBottom")], ["top", t("edSubsTop")]] as Array<["bottom" | "top", string]>, () => look().subPos, (v) => {
+    snapshot();
+    look().subPos = v;
+    commit(true);
+  });
 }
 
 /** A preset laid over the look: the background, the frame, the cursor, everything it names. */
@@ -1052,6 +1144,7 @@ function buildSide(): void {
     pct,
     { off: !P().voices.length, look: false },
   );
+  buildSubs();
   // the format
   const fo = section(t("edFormat"));
   segs(fo, [["auto", t("edAsIs")], ["16:9", "16:9"], ["9:16", "9:16"], ["1:1", "1:1"], ["4:3", "4:3"]] as Array<[Aspect, string]>, () => look().aspect, (v) => {
@@ -1695,6 +1788,15 @@ function buildExport(): void {
       lb.classList.toggle("on", choice.loudness);
     });
     popExport.append(lb, $("p", "ed-note", esc(t("exLoudnessNote"))));
+  }
+  if (P().subtitles.length) {
+    const sb = $("button", `ed-toggle${choice.srt ? " on" : ""}`, `<span>${esc(t("exSrt"))}</span><i></i>`) as HTMLButtonElement;
+    sb.type = "button";
+    sb.addEventListener("click", () => {
+      choice.srt = !choice.srt;
+      sb.classList.toggle("on", !!choice.srt);
+    });
+    popExport.append(sb);
   }
   const where = $("p", "ed-note", `${esc(t("exWhere"))}: ${esc(outLabel)}`);
   where.title = outPath;
