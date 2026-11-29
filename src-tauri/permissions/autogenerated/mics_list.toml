@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mics-list"
+description = "Enables the mics_list command without any pre-configured scope."
+commands.allow = ["mics_list"]
+
+[[permission]]
+identifier = "deny-mics-list"
+description = "Denies the mics_list command without any pre-configured scope."
+commands.deny = ["mics_list"]

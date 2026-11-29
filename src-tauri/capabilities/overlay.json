@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "overlay",
+  "description": "The picker (pick.html) and the recording plaque (bar.html): read what to show, start, count down, pause and stop a recording; hear luxcast://pick and luxcast://record.",
+  "windows": ["pick", "bar"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-app-view",
+    "allow-record-state",
+    "allow-pick-info",
+    "allow-pick-start",
+    "allow-pick-go",
+    "allow-pick-cancel",
+    "allow-rec-pause",
+    "allow-rec-stop"
+  ]
+}

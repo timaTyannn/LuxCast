@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pick-start"
+description = "Enables the pick_start command without any pre-configured scope."
+commands.allow = ["pick_start"]
+
+[[permission]]
+identifier = "deny-pick-start"
+description = "Denies the pick_start command without any pre-configured scope."
+commands.deny = ["pick_start"]

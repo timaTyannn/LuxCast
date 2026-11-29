@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pick-info"
+description = "Enables the pick_info command without any pre-configured scope."
+commands.allow = ["pick_info"]
+
+[[permission]]
+identifier = "deny-pick-info"
+description = "Denies the pick_info command without any pre-configured scope."
+commands.deny = ["pick_info"]

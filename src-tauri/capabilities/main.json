@@ -1,0 +1,35 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "The main window (index.html): the recordings and the settings. Starts the picker, lists, renames, deletes and shows the recordings and opens them in the editor; reads and changes the settings, lists the microphones and the open programs, picks the export folder and a program for «Programs», opens files and folders, records the keys; moves, shows, minimises and closes itself; hears luxcast://settings, luxcast://show-settings, luxcast://library and luxcast://record.",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "core:window:allow-show",
+    "core:window:allow-set-focus",
+    "core:window:allow-minimize",
+    "core:window:allow-close",
+    "allow-app-view",
+    "allow-app-quit",
+    "allow-settings-set",
+    "allow-settings-pick-folder",
+    "allow-settings-keys-pause",
+    "allow-mics-list",
+    "allow-apps-running",
+    "allow-apps-pick",
+    "allow-reveal-path",
+    "allow-open-path",
+    "allow-licenses-open",
+    "allow-record-start",
+    "allow-record-state",
+    "allow-library-list",
+    "allow-library-rename",
+    "allow-library-delete",
+    "allow-library-reveal",
+    "allow-editor-open"
+  ]
+}

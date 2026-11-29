@@ -1,0 +1,133 @@
+/* The pages over the screen: the picker (pick.ts, after Lux's И-06) and the recording plaque (bar.ts,
+   И-07). Plain CSS (no Tailwind) with Lux's tokens; the type asks Windows for YFF Zusker and Disket Mono
+   by name and falls back to the bundled Geologica and IBM Plex Mono (theme.css says why). Panels r14,
+   buttons r10, chips r8, the shadow 0 8 20 black 50 %. Numbers in the mono face. */
+
+@font-face { font-family: "LM Text"; font-weight: 400; src: local("YFF Zusker PERSONAL USE Regular"), local("YFFZuskerPERSONALUSE-Regular"), url("../assets/fonts/Geologica-Regular.ttf") format("truetype"); font-display: block; }
+@font-face { font-family: "LM Text"; font-weight: 500; src: local("YFF Zusker PERSONAL USE Medium"), local("YFFZuskerPERSONALUSE-Medium"), url("../assets/fonts/Geologica-Medium.ttf") format("truetype"); font-display: block; }
+@font-face { font-family: "LM Text"; font-weight: 600; src: local("YFF Zusker PERSONAL USE SemBd"), local("YFFZuskerPERSONALUSE-SemiBold"), url("../assets/fonts/Geologica-SemiBold.ttf") format("truetype"); font-display: block; }
+@font-face { font-family: "LM Mono"; font-weight: 400; src: local("Disket Mono"), local("DisketMono"), url("../assets/fonts/IBMPlexMono-Regular.ttf") format("truetype"); font-display: block; }
+@font-face { font-family: "LM Mono"; font-weight: 700; src: local("Disket Mono Bold"), local("DisketMono-Bold"), url("../assets/fonts/IBMPlexMono-SemiBold.ttf") format("truetype"); font-display: block; }
+
+:root {
+  --ink0: #0b0b0b;
+  --ink1: #111111;
+  --ink2: #1a1a1a;
+  --ink3: #242424;
+  --l1: #2e2c29;
+  --l2: #4a4743;
+  --paper: #ede8e1;
+  --ash: #8c867e;
+  --apricot: #e09d69;
+  --red: #e2574c;
+  --shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --text: "LM Text", "Segoe UI", sans-serif;
+  --mono: "LM Mono", "Cascadia Mono", Consolas, monospace;
+}
+
+html,
+body.ov {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  font-family: var(--text);
+  color: var(--paper);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+.ov .ico { display: block; flex: none; }
+.ov kbd { font-family: var(--mono); }
+
+/* ---------------------------------------------------------------- the picker */
+
+.pk-canvas { position: fixed; inset: 0; display: block; }
+
+/* the size chip: ink0 r8, 26 high, mono numbers with a «×» */
+.pk-chip { position: fixed; display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 8px; background: var(--ink0); pointer-events: none; opacity: 0; }
+.pk-chip.on { opacity: 1; }
+.pk-chip b { font: 400 12px/26px var(--mono); letter-spacing: 0.04em; }
+.pk-chip i { font: 400 12px/26px var(--text); font-style: normal; color: var(--ash); }
+
+/* the panel: ink0 r14, l1 border, 52 high */
+.pk-bar { position: fixed; left: 0; top: 0; display: none; align-items: center; gap: 4px; height: 52px; padding: 0 8px; box-sizing: border-box; border: 1px solid var(--l1); border-radius: 14px; background: var(--ink0); box-shadow: var(--shadow); }
+.pk-bar.on { display: flex; }
+.pk-line { flex: none; width: 1px; height: 24px; margin: 0 4px; background: var(--l1); }
+.pk-seg,
+.pk-toggle { display: flex; align-items: center; gap: 8px; flex: none; height: 36px; padding: 0 12px; box-sizing: border-box; border: 1px solid transparent; border-radius: 10px; background: none; font: 400 13px var(--text); color: var(--ash); cursor: pointer; transition: background 140ms linear, color 90ms linear, border-color 140ms linear, transform 140ms var(--ease); }
+.pk-seg:hover,
+.pk-toggle:hover { color: var(--paper); }
+.pk-seg:active,
+.pk-toggle:active { transform: scale(0.965); }
+.pk-seg .ico,
+.pk-toggle .ico { width: 14px; height: 14px; }
+.pk-seg.on { background: var(--ink3); color: var(--paper); }
+.pk-toggle.on { border-color: var(--l2); color: var(--paper); }
+.pk-seg kbd { margin-left: 2px; font-size: 10px; color: var(--l2); }
+.pk-seg.on kbd { color: var(--ash); }
+.pk-go { display: flex; align-items: center; justify-content: center; gap: 10px; flex: none; min-width: 150px; height: 36px; margin-left: 4px; padding: 0 14px; box-sizing: border-box; border: 0; border-radius: 10px; background: var(--paper); color: var(--ink0); font: 500 13px var(--text); cursor: pointer; transition: transform 140ms var(--ease), opacity 140ms linear; }
+.pk-go i { width: 10px; height: 10px; border-radius: 50%; background: var(--ink0); }
+.pk-go:hover { transform: scale(1.018); }
+.pk-go:active { transform: scale(0.965); }
+.pk-go:disabled { opacity: 0.4; cursor: default; transform: none; }
+.pk-x { display: grid; place-items: center; flex: none; width: 28px; height: 36px; margin-left: 4px; border: 0; border-radius: 10px; background: none; color: var(--ash); cursor: pointer; }
+.pk-x:hover { color: var(--paper); }
+
+/* a hint above the panel when nothing is chosen yet */
+.pk-hint { position: fixed; left: 50%; top: 42%; transform: translate(-50%, -50%); padding: 10px 16px; border-radius: 10px; background: rgba(11, 11, 11, 0.8); font-size: 14px; color: var(--paper); pointer-events: none; opacity: 0; transition: opacity 160ms linear; }
+.pk-hint.on { opacity: 1; }
+.pk-hint span { color: var(--ash); }
+
+/* 3, 2, 1: a 96 circle ink0 80 %, mono bold 48 */
+.pk-count { position: fixed; display: none; place-items: center; width: 96px; height: 96px; border-radius: 50%; background: rgba(11, 11, 11, 0.8); font: 700 48px/1 var(--mono); color: var(--paper); pointer-events: none; }
+.pk-count.on { display: grid; animation: pk-tick 1000ms linear infinite; }
+@keyframes pk-tick { 0% { transform: scale(1.06); } 20% { transform: scale(1); } }
+
+/* the corners while recording: 28 long, 5 outside the area, paper 2 over ink0 5 (seen on anything) */
+.pk-corners { position: fixed; display: none; pointer-events: none; }
+.pk-corners.on { display: block; }
+.pk-corners i { position: absolute; width: 28px; height: 28px; }
+.pk-corners i::before,
+.pk-corners i::after { content: ""; position: absolute; inset: 0; border-style: solid; border-width: 0; }
+.pk-corners i::before { border-color: var(--ink0); border-width: 5px 0 0 5px; }
+.pk-corners i::after { border-color: var(--paper); border-width: 2px 0 0 2px; left: 1.5px; top: 1.5px; }
+.pk-corners i:nth-child(1) { left: 0; top: 0; }
+.pk-corners i:nth-child(2) { right: 0; top: 0; transform: scaleX(-1); }
+.pk-corners i:nth-child(3) { left: 0; bottom: 0; transform: scaleY(-1); }
+.pk-corners i:nth-child(4) { right: 0; bottom: 0; transform: scale(-1, -1); }
+
+/* toasts: bottom centre, 340 × 58, ink0 r14; the error's title in red */
+.pk-toast { position: fixed; left: 50%; bottom: 40px; width: 380px; min-height: 58px; padding: 12px 14px 12px 16px; box-sizing: border-box; border: 1px solid var(--l1); border-radius: 14px; background: var(--ink0); box-shadow: var(--shadow); transform: translate(-50%, 8px); opacity: 0; pointer-events: none; transition: opacity 160ms linear, transform 220ms var(--ease); }
+.pk-toast.on { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+.pk-toast b { display: block; font-weight: 500; font-size: 13px; line-height: 16px; }
+.pk-toast span { display: block; margin-top: 4px; font-size: 12px; line-height: 15px; color: var(--ash); }
+.pk-toast.err b { color: var(--red); }
+
+/* ---------------------------------------------------------------- the plaque (420 × 41, ears 10) */
+
+.bar { position: absolute; left: 0; top: 0; width: 420px; height: 41px; }
+.bar-plate { position: absolute; inset: 0; fill: var(--ink0); filter: drop-shadow(0 6px 8px rgba(0, 0, 0, 0.5)); }
+.bar > :not(.bar-plate) { position: absolute; }
+.bar-dot { left: 29px; top: 15.5px; width: 10px; height: 10px; border-radius: 50%; background: var(--paper); animation: bar-blink 1000ms steps(1, end) infinite; }
+@keyframes bar-blink { 50% { opacity: 0.3; } }
+.bar[data-state="paused"] .bar-dot { background: var(--ash); animation: none; }
+.bar-lbl { left: 48px; top: 12px; font-size: 13px; line-height: 16px; white-space: nowrap; }
+.bar-time { left: 118px; top: 11px; font: 700 15px/17px var(--mono); letter-spacing: 0.04em; }
+.bar[data-state="paused"] .bar-time { color: var(--ash); }
+.bar[data-state="saving"] .bar-lbl { left: 29px; }
+.bar[data-state="saving"] .bar-time,
+.bar[data-state="saving"] .bar-dot,
+.bar[data-state="saving"] .bar-pause,
+.bar[data-state="saving"] .bar-stop { display: none; }
+.bar-pause,
+.bar-stop { top: 6.5px; display: flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: var(--ink3); font: 400 12px var(--text); color: var(--paper); cursor: pointer; transition: transform 140ms var(--ease); }
+.bar-pause { left: 246px; width: 28px; }
+.bar-pause .ico { width: 12px; height: 12px; }
+.bar-stop { left: 280px; width: 88px; }
+.bar-stop i { width: 10px; height: 10px; border-radius: 1px; background: var(--paper); }
+.bar-pause:hover,
+.bar-stop:hover { transform: scale(1.04); }
+.bar-mark { left: 382px; top: 10.5px; }
+.bar-warn { left: 24px; right: 24px; top: 44px; display: none; font-size: 11px; color: var(--ash); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

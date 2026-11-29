@@ -1,0 +1,60 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "LuxCast",
+  "mainBinaryName": "LuxCast",
+  "version": "0.1.0",
+  "identifier": "dev.luxcast.recorder",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://127.0.0.1:1432",
+    "beforeDevCommand": "bun run dev",
+    "beforeBuildCommand": "bun run build"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: blob: luxcast: http://luxcast.localhost",
+        "media-src": "'self' blob: luxcast: http://luxcast.localhost",
+        "font-src": "'self' data:",
+        "connect-src": "'self' ipc: http://ipc.localhost luxcast: http://luxcast.localhost ws://127.0.0.1:1432",
+        "worker-src": "'self' blob:",
+        "object-src": "'none'",
+        "base-uri": "'self'"
+      },
+      "dangerousDisableAssetCspModification": [
+        "style-src"
+      ]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "publisher": "LuxCast contributors",
+    "copyright": "MIT License",
+    "category": "Utility",
+    "shortDescription": "Screen recorder with an editor: auto-zoom on clicks, a smooth cursor, a background and a frame",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "English",
+          "Russian"
+        ],
+        "installerHooks": "./windows/hooks.nsh"
+      }
+    }
+  }
+}

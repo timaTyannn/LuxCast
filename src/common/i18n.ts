@@ -1,0 +1,191 @@
+/**
+ * The interface's words in Russian and English. The shell resolves «auto» and tells each page its
+ * language (`app_view().lang`, `pick_info().lang`, `editor_info().lang`); a page opened in a plain browser (`bun run dev`)
+ * follows the browser. No «·» anywhere: commas.
+ */
+export type Lang = "ru" | "en";
+
+const D = {
+  // the window
+  subtitle: ["запись экрана", "screen recorder"],
+  lead: ["Область, окно или весь экран со звуком. Потом фон, рамка, плавный курсор и зум к кликам.", "An area, a window or the whole screen with sound. Then a background, a frame, a smooth cursor and zoom on the clicks."],
+  tabRecord: ["ЗАПИСИ", "RECORDINGS"],
+  tabSettings: ["НАСТРОЙКИ", "SETTINGS"],
+  minimize: ["Свернуть", "Minimise"],
+  hideToTray: ["Свернуть в трей", "Hide to the tray"],
+  quit: ["Выйти из LuxCast", "Quit LuxCast"],
+  // a new recording
+  newRec: ["НОВАЯ ЗАПИСЬ", "NEW RECORDING"],
+  modeArea: ["Область", "Area"],
+  modeWindow: ["Окно", "Window"],
+  modeScreen: ["Экран", "Screen"],
+  modeAreaLine: ["Выдели часть экрана", "Select a part of the screen"],
+  modeWindowLine: ["Запись идёт по окну, даже если его закрыть другим", "Follows the window, even when something covers it"],
+  modeScreenLine: ["Весь монитор под курсором", "The whole monitor under the cursor"],
+  sound: ["ЗВУК", "SOUND"],
+  systemAudio: ["Звук ПК", "PC sound"],
+  systemAudioLine: ["что играет на компьютере", "what the computer plays"],
+  mic: ["Микрофон", "Microphone"],
+  micLine: ["твой голос, отдельной дорожкой", "your voice, on a track of its own"],
+  micDefault: ["Как в Windows", "As in Windows"],
+  picture: ["КАРТИНКА", "PICTURE"],
+  fps: ["Кадров в секунду", "Frames per second"],
+  countdown: ["Отсчёт 3-2-1", "Countdown 3-2-1"],
+  keyRecordLine: ["запись и стоп из любой программы", "record and stop from any program"],
+  // the list
+  recordings: ["ЗАПИСИ", "RECORDINGS"],
+  recEmpty: ["Здесь появятся записи. Редактировать их можно в любой момент.", "Recordings appear here. They can be edited any time."],
+  recOpen: ["Открыть в редакторе", "Open in the editor"],
+  recShow: ["Показать в папке", "Show in folder"],
+  recRename: ["Переименовать", "Rename"],
+  recDelete: ["Удалить", "Delete"],
+  recDeleteAsk: ["Удалить запись? Она уйдёт в Корзину, сохранённые видео останутся.", "Delete the recording? It goes to the Recycle Bin; exported videos stay."],
+  recDeleteYes: ["Удалить", "Delete"],
+  cancel: ["Отмена", "Cancel"],
+  edited: ["изменена", "edited"],
+  // the picker
+  pkHint: ["Выдели область мышью", "Drag to select an area"],
+  pkHintWindow: ["Щёлкни по окну", "Click a window"],
+  pkHintKeys: ["ENTER начать, ESC выйти", "ENTER to start, ESC to leave"],
+  pkStart: ["Начать запись", "Start recording"],
+  pkClose: ["Закрыть (ESC)", "Close (ESC)"],
+  pkMicNone: ["Микрофон не открылся", "The microphone did not open"],
+  pkFailed: ["Запись не началась", "The recording did not start"],
+  // the plaque
+  barRec: ["Запись", "Recording"],
+  barPaused: ["Пауза", "Paused"],
+  barStop: ["Стоп", "Stop"],
+  barPause: ["Пауза", "Pause"],
+  barGoOn: ["Продолжить", "Go on"],
+  barSaving: ["Запись сохраняется", "Saving the recording"],
+  // the footer
+  footArea: ["ОБЛАСТЬ", "AREA"],
+  footHide: ["В ТРЕЙ", "TO THE TRAY"],
+  footBack: ["НАЗАД", "BACK"],
+  // the settings
+  setTitle: ["настройки", "settings"],
+  setLead: ["Работает в трее. Запись начинается клавишей, из трея или кнопками на вкладке «Записи».", "Lives in the tray. A recording starts with the key, from the tray or with the buttons on «Recordings»."],
+  keys: ["КЛАВИШИ", "KEYS"],
+  keyRecord: ["Запись и стоп", "Record and stop"],
+  keyOpen: ["Открыть окно", "Open the window"],
+  keyNone: ["НЕ ЗАДАНА", "NOT SET"],
+  keySet: ["Задать", "Set"],
+  keyListen: ["Нажми сочетание", "Press the keys"],
+  keyListenHint: ["ESC отмена, BACKSPACE убрать", "ESC cancel, BACKSPACE clear"],
+  keyTaken: ["Занята другой программой", "Taken by another program"],
+  keyNeedsModifier: ["Нужен Ctrl, Alt или Win", "Needs Ctrl, Alt or Win"],
+  apps: ["ГДЕ РАБОТАЮТ КЛАВИШИ", "WHERE THE KEYS WORK"],
+  appsLine: ["Во всех программах или только в части из них. Пока идёт запись, клавиша стопа работает везде.", "In every program or only in some. While recording, the stop key works everywhere."],
+  appsAll: ["Везде", "Everywhere"],
+  appsExcept: ["Везде, кроме", "Everywhere but"],
+  appsOnly: ["Только в", "Only in"],
+  appsExceptLine: ["В этих программах клавиши достанутся самой программе.", "In these programs the keys go to the program itself."],
+  appsOnlyLine: ["Клавиши работают только в этих программах.", "The keys work only in these programs."],
+  appsEmpty: ["Список пуст: добавь программу.", "The list is empty: add a program."],
+  appsAdd: ["Добавить из открытых", "Add from the open ones"],
+  appsAddHide: ["Скрыть открытые", "Hide the open ones"],
+  appsPick: ["Выбрать .exe", "Choose an .exe"],
+  appsNoneOpen: ["Открытых программ не видно.", "No open programs to show."],
+  appsRemove: ["Убрать", "Remove"],
+  appsListed: ["в списке", "listed"],
+  where: ["КУДА СОХРАНЯТЬ ВИДЕО", "WHERE VIDEOS GO"],
+  change: ["Изменить", "Change"],
+  open: ["Открыть", "Open"],
+  system: ["СИСТЕМА", "SYSTEM"],
+  autostart: ["Запускать вместе с Windows", "Start with Windows"],
+  language: ["Язык", "Language"],
+  langAuto: ["Как в Windows", "System"],
+  about: ["О ПРОГРАММЕ", "ABOUT"],
+  aboutLine: ["Открытый код, лицензия MIT. Пишет и кодирует средствами Windows, без FFmpeg.", "Open source, MIT licence. Records and encodes with what Windows has, no FFmpeg."],
+  source: ["Исходный код", "Source code"],
+  licensesLine: ["По мотивам OpenScreen (MIT). Шрифты Geologica и IBM Plex Mono (OFL 1.1).", "After OpenScreen (MIT). The Geologica and IBM Plex Mono fonts (OFL 1.1)."],
+  licenses: ["Лицензии", "Licences"],
+  licensesOpen: ["Открыть", "Open"],
+  errorTitle: ["Не получилось", "Didn't work"],
+} as const;
+
+export type Key = keyof typeof D;
+
+let lang: Lang = typeof navigator !== "undefined" && navigator.language?.toLowerCase().startsWith("ru") ? "ru" : "en";
+
+export function setLang(code: string | undefined): void {
+  lang = code === "ru" ? "ru" : "en";
+  if (typeof document !== "undefined") document.documentElement.lang = lang;
+}
+
+export function getLang(): Lang {
+  return lang;
+}
+
+/** The word for `key`; `{0}`, `{1}` are filled from `args`. */
+export function t(key: Key, ...args: Array<string | number>): string {
+  const pair = D[key];
+  const text: string = lang === "ru" ? pair[0] : pair[1];
+  return args.reduce<string>((s, a, i) => s.replace(`{${i}}`, String(a)), text);
+}
+
+/** Every key has both languages and no «·» (the test checks it). */
+export function missing(): string[] {
+  return Object.entries(D)
+    .filter(([, v]) => !v[0] || !v[1] || v[0].includes("·") || v[1].includes("·"))
+    .map(([k]) => k);
+}
+
+/** Russian plural: 1 файл, 2 файла, 5 файлов. */
+export function plural(n: number, one: string, few: string, many: string): string {
+  const a = n % 10;
+  const b = n % 100;
+  return a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many;
+}
+
+/** «3 записи» / «3 recordings». */
+export function recordingsN(n: number): string {
+  return lang === "ru" ? `${n} ${plural(n, "запись", "записи", "записей")}` : `${n} ${n === 1 ? "recording" : "recordings"}`;
+}
+
+/** «2,4 МБ» / «2.4 MB». */
+export function size(bytes: number): string {
+  const units = lang === "ru" ? ["Б", "КБ", "МБ", "ГБ"] : ["B", "KB", "MB", "GB"];
+  let v = bytes;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i += 1;
+  }
+  const num = i === 0 || v >= 100 ? String(Math.round(v)) : v.toFixed(1);
+  return `${lang === "ru" ? num.replace(".", ",") : num} ${units[i]}`;
+}
+
+/** «1:05», «1:02:03». */
+export function duration(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = String(s % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${r}` : `${m}:${r}`;
+}
+
+/** «12 с» / «12 s». */
+export function secs(n: number): string {
+  return `${n} ${lang === "ru" ? "с" : "s"}`;
+}
+
+/** «14:32» today, «28.11» before. */
+export function when(ms: number, now = Date.now()): string {
+  const d = new Date(ms);
+  const today = new Date(now);
+  const same = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate();
+  const two = (n: number): string => String(n).padStart(2, "0");
+  return same ? `${two(d.getHours())}:${two(d.getMinutes())}` : `${two(d.getDate())}.${two(d.getMonth() + 1)}`;
+}
+
+/** A long name cut in the middle, the end kept: «IMG_2026…_очень.webp». */
+export function midEllipsis(name: string, max: number): string {
+  if (name.length <= max) return name;
+  const tail = Math.max(6, Math.floor(max * 0.4));
+  return `${name.slice(0, max - tail - 1)}…${name.slice(-tail)}`;
+}
+
+export const baseName = (p: string): string => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
+export const dirName = (p: string): string => p.replace(/[\\/][^\\/]*$/, "");
+export const extOf = (p: string): string => (/\.([a-z0-9]{1,6})$/i.exec(p)?.[1] ?? "").toUpperCase();

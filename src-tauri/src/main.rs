@@ -1,0 +1,661 @@
+//! LuxCast: a screen recorder for Windows with an editor. It records an area, a window or a screen
+//! with the PC's sound and the microphone, keeps the cursor apart (the editor draws it anew, smooth and
+//! bigger, with its clicks), and the editor lays the recording on a background in a rounded frame,
+//! zooms in where you click, cuts and exports MP4 or GIF. It lives in the tray.
+//!
+//! `LuxCast.exe` opens the window; `LuxCast.exe --autostart` (how Windows starts it) goes straight to
+//! the tray. A second launch brings the running copy's window up.
+
+// No console window in release builds.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod apps;
+mod backgrounds;
+mod capture;
+mod editor;
+mod hotkeys;
+mod i18n;
+mod library;
+mod monitors;
+mod paths;
+mod record;
+mod settings;
+mod tray;
+mod win;
+
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
+
+use serde::Serialize;
+use serde_json::Value;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+use crate::hotkeys::{Action, Hotkeys};
+use crate::settings::{Settings, Store};
+
+/// The main window: the recordings and the settings.
+pub const MAIN: &str = "main";
+/// To the window: the settings changed elsewhere (the tray).
+const EVENT_SETTINGS: &str = "luxcast://settings";
+/// To the window: show the settings.
+const EVENT_SHOW_SETTINGS: &str = "luxcast://show-settings";
+/// To every page: the recordings changed (a new one, a rename, a delete).
+pub const EVENT_LIBRARY: &str = "luxcast://library";
+/// The licences of what LuxCast carries (the fonts, OpenScreen's ideas), made by build.rs.
+const THIRD_PARTY: &str = include_str!(concat!(env!("OUT_DIR"), "/third-party.txt"));
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let quiet = args.iter().any(|a| a == "--autostart" || a == "--tray");
+    let Some(instance) = win::single_instance(|| {}) else {
+        // the running copy opens its window
+        return;
+    };
+    let store = Store::load(paths::settings_file());
+    i18n::set(i18n::Lang::resolve(&store.get().lang));
+    let first_run = store.first_run;
+
+    let app = tauri::Builder::default()
+        .plugin(log_plugin())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .manage(store)
+        .manage(Hotkeys::default())
+        .manage(record::Recording::default())
+        .invoke_handler(tauri::generate_handler![
+            app_view,
+            app_quit,
+            settings_set,
+            settings_pick_folder,
+            settings_keys_pause,
+            mics_list,
+            apps_running,
+            apps_pick,
+            reveal_path,
+            open_path,
+            licenses_open,
+            record_start,
+            record_state,
+            pick_info,
+            pick_start,
+            pick_go,
+            pick_cancel,
+            rec_pause,
+            rec_stop,
+            library_list,
+            library_rename,
+            library_delete,
+            library_reveal,
+            editor_open,
+            editor_info,
+            editor_save,
+            editor_style,
+            bg_add,
+        ])
+        // the recordings' files for the pages: video and sound with ranges, pictures, the project
+        .register_asynchronous_uri_scheme_protocol("luxcast", |_ctx, request, responder| {
+            let path = request.uri().path().to_owned();
+            let range = request.headers().get("range").and_then(|v| v.to_str().ok()).map(str::to_owned);
+            std::thread::spawn(move || {
+                let a = library::serve(&paths::recordings_dir(), &paths::backgrounds_dir(), &path, range.as_deref());
+                let mut b = tauri::http::Response::builder()
+                    .status(a.status)
+                    .header("Content-Type", a.mime)
+                    .header("Access-Control-Allow-Origin", "*")
+                    .header("Accept-Ranges", "bytes")
+                    .header("Cache-Control", "no-store");
+                if let Some(r) = a.range {
+                    b = b.header("Content-Range", r);
+                }
+                if let Ok(r) = b.body(a.body) {
+                    responder.respond(r);
+                }
+            });
+        })
+        .on_window_event(|window, event| {
+            let app = window.app_handle();
+            // the window closed while recording a key: the keys must not stay off
+            if let tauri::WindowEvent::Destroyed = event
+                && window.label() == MAIN
+            {
+                let hotkeys = app.state::<Hotkeys>();
+                if hotkeys.is_paused() {
+                    hotkeys.pause(app, false, &app.state::<Store>().get());
+                }
+            }
+        })
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            log::info!("LuxCast {} starting", handle.package_info().version);
+            let store = handle.state::<Store>();
+            if let Some(note) = &store.note {
+                log::warn!("{note}");
+            }
+            if first_run {
+                // the file appears with the defaults, so it is there to look at
+                let _ = store.put(store.get());
+            }
+            let s = store.get();
+            tray::create(&handle)?;
+            handle.state::<Hotkeys>().apply(&handle, &s);
+            if s.autostart
+                && let Err(err) = win::set_autostart(true)
+            {
+                log::warn!("cannot refresh the autostart entry: {err}");
+            }
+            apps::configure(&s);
+            #[cfg(windows)]
+            apps::start(handle.clone());
+            if !apps::everywhere() {
+                std::thread::spawn(apps::recheck);
+            }
+            let poked = handle.clone();
+            instance.listen(move || {
+                let app = poked.clone();
+                let _ = poked.run_on_main_thread(move || open_main(&app));
+            });
+            if !quiet {
+                open_main(&handle);
+            }
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building LuxCast");
+
+    app.run(|app, event| {
+        // closing the window keeps LuxCast in the tray; only «Quit» ends it (an explicit exit code)
+        match event {
+            RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
+            RunEvent::Exit => record::on_exit(app),
+            _ => {}
+        }
+    });
+}
+
+/// `%APPDATA%\LuxCast\logs\luxcast.log`, 3 × 1 MB.
+fn log_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    use tauri_plugin_log::{Builder, RotationStrategy, Target, TargetKind, TimezoneStrategy};
+    Builder::new()
+        .clear_targets()
+        .targets([Target::new(TargetKind::Stdout), Target::new(TargetKind::Folder { path: paths::logs_dir(), file_name: Some("luxcast".into()) })])
+        .level(log::LevelFilter::Info)
+        .max_file_size(1_000_000)
+        .rotation_strategy(RotationStrategy::KeepSome(3))
+        .timezone_strategy(TimezoneStrategy::UseLocal)
+        .build()
+}
+
+/// A global key (or the tray's item for it).
+pub fn on_key<R: Runtime>(app: &AppHandle<R>, action: Action) {
+    match action {
+        Action::Record => record::toggle(app),
+        Action::Open => open_main(app),
+    }
+}
+
+/// «Quit»: a recording going is saved first.
+pub fn quit<R: Runtime>(app: &AppHandle<R>) {
+    record::on_exit(app);
+    app.exit(0);
+}
+
+/// Shows the main window (made the first time; it shows itself once drawn).
+pub fn open_main<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(w) = app.get_webview_window(MAIN) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    let built = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
+        .title("LuxCast")
+        .inner_size(1180.0, 720.0)
+        .resizable(false)
+        .maximizable(false)
+        .decorations(false)
+        .shadow(true)
+        .center()
+        .visible(false)
+        .build();
+    match built {
+        Ok(w) => square_corners(&w),
+        Err(err) => log::warn!("cannot open the window: {err}"),
+    }
+}
+
+/// The window on its settings.
+pub fn open_settings<R: Runtime>(app: &AppHandle<R>) {
+    open_main(app);
+    let _ = app.emit_to(MAIN, EVENT_SHOW_SETTINGS, ());
+}
+
+/// Windows 11 rounds every window; LuxCast's stay square, as the Lux hub.
+pub fn square_corners<R: Runtime>(w: &WebviewWindow<R>) {
+    #[cfg(windows)]
+    if let Ok(hwnd) = w.hwnd() {
+        use windows::Win32::Graphics::Dwm::{DWM_WINDOW_CORNER_PREFERENCE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute};
+        let pref = DWMWCP_DONOTROUND;
+        // SAFETY: our own live window; the value is a 4-byte enum as the attribute expects.
+        let _ = unsafe { DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&pref as *const DWM_WINDOW_CORNER_PREFERENCE).cast(), size_of_val(&pref) as u32) };
+    }
+    #[cfg(not(windows))]
+    let _ = w;
+}
+
+// ---------------------------------------------------------------- what the window shows
+
+#[derive(Serialize)]
+struct View {
+    settings: Settings,
+    /// The interface language now (`ru` | `en`), `auto` resolved.
+    lang: &'static str,
+    version: String,
+    /// The export folder the way Explorer names it, and in full.
+    out_label: String,
+    out_path: String,
+    /// Each key: None = not set, false = taken by another program.
+    key_record_ok: Option<bool>,
+    key_open_ok: Option<bool>,
+}
+
+fn view<R: Runtime>(app: &AppHandle<R>) -> View {
+    let settings = app.state::<Store>().get();
+    let out = record::out_dir(&settings);
+    let hk = app.state::<Hotkeys>();
+    View {
+        lang: i18n::current().code(),
+        version: app.package_info().version.to_string(),
+        out_label: win::human_path(&out, &win::known_folders()),
+        out_path: out.to_string_lossy().into_owned(),
+        key_record_ok: hk.status(Action::Record),
+        key_open_ok: hk.status(Action::Open),
+        settings,
+    }
+}
+
+/// Saves the new settings and applies what changed: the keys, the Run key, the language, the programs.
+fn apply<R: Runtime>(app: &AppHandle<R>, new: Settings) -> Result<(), String> {
+    let store = app.state::<Store>();
+    let old = store.get();
+    if new.autostart != old.autostart {
+        win::set_autostart(new.autostart)?;
+    }
+    store.put(new.clone())?;
+    if new.key_record != old.key_record || new.key_open != old.key_open {
+        app.state::<Hotkeys>().apply(app, &new);
+    }
+    if new.lang != old.lang {
+        i18n::set(i18n::Lang::resolve(&new.lang));
+        tray::relabel(app);
+    }
+    if new.apps_mode != old.apps_mode || new.apps != old.apps {
+        apps::configure(&new);
+        log::info!("programs: {} {:?}", new.apps_mode, new.apps);
+        // the program in front now (off this thread: the keys are registered through the main thread)
+        std::thread::spawn(apps::recheck);
+    }
+    Ok(())
+}
+
+/// A patch from anywhere (the window, the picker, the tray): saved, applied, the window told.
+pub fn change<R: Runtime>(app: &AppHandle<R>, patch: &Value) -> Result<(), String> {
+    let new = settings::merge(&app.state::<Store>().get(), patch)?;
+    apply(app, new)?;
+    let _ = app.emit_to(MAIN, EVENT_SETTINGS, ());
+    Ok(())
+}
+
+fn owner_hwnd(window: &WebviewWindow) -> Option<isize> {
+    #[cfg(windows)]
+    {
+        window.hwnd().ok().map(|h| h.0 as isize)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        None
+    }
+}
+
+/// Runs a modal Windows dialog on the main thread (COM's STA) and waits for it off the IPC thread.
+async fn on_main<T: Send + 'static>(app: &AppHandle, f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(f());
+    })
+    .map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || rx.recv()).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------- commands: the window
+
+#[tauri::command]
+fn app_view(app: AppHandle) -> View {
+    view(&app)
+}
+
+#[tauri::command]
+fn app_quit(app: AppHandle) {
+    log::info!("quit from the window");
+    quit(&app);
+}
+
+/// `patch`: the fields to change, e.g. `{"mic": true}` or `{"style": {"radius": 12}}`.
+#[tauri::command]
+async fn settings_set(app: AppHandle, patch: Value) -> Result<View, String> {
+    change(&app, &patch)?;
+    Ok(view(&app))
+}
+
+/// «Change» the export folder: Windows' folder dialog. `None` = cancelled.
+#[tauri::command]
+async fn settings_pick_folder(app: AppHandle, window: WebviewWindow) -> Result<Option<View>, String> {
+    #[cfg(windows)]
+    {
+        let start = record::out_dir(&app.state::<Store>().get());
+        let owner = owner_hwnd(&window);
+        let picked = on_main(&app, move || win::pick_folder(owner.map(|h| windows::Win32::Foundation::HWND(h as *mut _)), &start)).await??;
+        let Some(dir) = picked else { return Ok(None) };
+        change(&app, &serde_json::json!({ "out_dir": dir }))?;
+        Ok(Some(view(&app)))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, window);
+        Err("Windows only".into())
+    }
+}
+
+/// The window is recording a new combination: the keys are off until it is done.
+#[tauri::command]
+fn settings_keys_pause(app: AppHandle, paused: bool) -> View {
+    let s = app.state::<Store>().get();
+    app.state::<Hotkeys>().pause(&app, paused, &s);
+    view(&app)
+}
+
+/// The microphones Windows has, for the settings and the picker.
+#[tauri::command]
+async fn mics_list() -> Vec<capture::audio::Device> {
+    tauri::async_runtime::spawn_blocking(capture::audio::microphones).await.unwrap_or_default()
+}
+
+/// «Programs → Add»: the programs with a window open now.
+#[tauri::command]
+async fn apps_running() -> Vec<apps::Running> {
+    tauri::async_runtime::spawn_blocking(apps::running).await.unwrap_or_default()
+}
+
+/// «Programs → Choose .exe»: Windows' «Open» dialog; the program joins the list. `None` = cancelled.
+#[tauri::command]
+async fn apps_pick(app: AppHandle, window: WebviewWindow) -> Result<Option<View>, String> {
+    #[cfg(windows)]
+    {
+        let owner = owner_hwnd(&window);
+        let filter = vec![(i18n::t("Программы", "Programs").to_owned(), "*.exe".to_owned())];
+        let picked = on_main(&app, move || win::pick_files(owner.map(|h| windows::Win32::Foundation::HWND(h as *mut _)), None, &filter, false)).await??;
+        let Some(exe) = picked.into_iter().next() else { return Ok(None) };
+        let mut list = app.state::<Store>().get().apps;
+        list.push(apps::exe_name(&exe));
+        let a = app.clone();
+        tauri::async_runtime::spawn_blocking(move || change(&a, &serde_json::json!({ "apps": list }))).await.map_err(|e| e.to_string())??;
+        Ok(Some(view(&app)))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, window);
+        Err("Windows only".into())
+    }
+}
+
+#[tauri::command]
+fn reveal_path(path: String) -> Result<(), String> {
+    win::reveal(Path::new(&path))
+}
+
+#[tauri::command]
+fn open_path(path: String) -> Result<(), String> {
+    win::open_path(Path::new(&path))
+}
+
+/// The licences of what LuxCast carries, as a text file opened in the person's editor.
+#[tauri::command]
+fn licenses_open() -> Result<(), String> {
+    let path = paths::local_dir().join("THIRD-PARTY-LICENSES.txt");
+    std::fs::create_dir_all(paths::local_dir()).map_err(|e| e.to_string())?;
+    std::fs::write(&path, THIRD_PARTY).map_err(|e| e.to_string())?;
+    win::open_path(&path)
+}
+
+// ---------------------------------------------------------------- commands: recording
+
+/// The window's «Area», «Window», «Screen»: the picker.
+#[tauri::command]
+async fn record_start(app: AppHandle, mode: String) {
+    let a = app.clone();
+    let _ = app.run_on_main_thread(move || record::pick(&a, &mode));
+}
+
+#[tauri::command]
+fn record_state(app: AppHandle) -> record::State {
+    record::state_now(&app)
+}
+
+#[tauri::command]
+fn pick_info(app: AppHandle) -> Option<record::PickInfo> {
+    record::pick_info(&app)
+}
+
+/// «Start» on the picker: `rect` (an area, monitor px) or `hwnd` (a window).
+#[tauri::command]
+async fn pick_start(app: AppHandle, mode: String, rect: Option<[i32; 4]>, hwnd: Option<isize>, system_audio: bool, mic: bool) -> Result<record::State, String> {
+    let a = app.clone();
+    tauri::async_runtime::spawn_blocking(move || record::start(&a, &mode, rect, hwnd, system_audio, mic)).await.map_err(|e| e.to_string())?
+}
+
+/// After the 3-2-1.
+#[tauri::command]
+async fn pick_go(app: AppHandle) -> Result<(), String> {
+    let a = app.clone();
+    tauri::async_runtime::spawn_blocking(move || record::go(&a)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn pick_cancel(app: AppHandle) {
+    record::cancel(&app);
+}
+
+#[tauri::command]
+fn rec_pause(app: AppHandle, on: bool) {
+    record::pause(&app, on);
+}
+
+#[tauri::command]
+fn rec_stop(app: AppHandle) {
+    record::stop(&app);
+}
+
+// ---------------------------------------------------------------- commands: the recordings
+
+#[tauri::command]
+async fn library_list() -> Vec<library::Item> {
+    tauri::async_runtime::spawn_blocking(|| library::list(&paths::recordings_dir())).await.unwrap_or_default()
+}
+
+#[tauri::command]
+fn library_rename(app: AppHandle, id: String, name: String) -> Result<(), String> {
+    library::rename(&paths::recordings_dir(), &id, &name)?;
+    let _ = app.emit(EVENT_LIBRARY, ());
+    Ok(())
+}
+
+/// Into the Recycle Bin (the window asked first). The editor on it closes.
+#[tauri::command]
+fn library_delete(app: AppHandle, id: String) -> Result<(), String> {
+    if editor::current().as_deref() == Some(id.as_str())
+        && let Some(w) = app.get_webview_window(editor::LABEL)
+    {
+        let _ = w.close();
+    }
+    library::delete(&paths::recordings_dir(), &id)?;
+    let _ = app.emit(EVENT_LIBRARY, ());
+    Ok(())
+}
+
+#[tauri::command]
+fn library_reveal(id: String) -> Result<(), String> {
+    let dir = library::dir_of(&paths::recordings_dir(), &id).ok_or("no recording")?;
+    win::reveal(&dir.join("screen.mp4"))
+}
+
+// ---------------------------------------------------------------- commands: the editor
+
+#[tauri::command]
+fn editor_open(app: AppHandle, id: String) -> Result<(), String> {
+    library::meta(&paths::recordings_dir(), &id)?;
+    editor::open(&app, &id);
+    Ok(())
+}
+
+/// The recording to show: `id`, or the one the editor was opened on.
+#[tauri::command]
+async fn editor_info(app: AppHandle, id: Option<String>) -> Result<editor::Info, String> {
+    let id = id.or_else(editor::current).ok_or("no recording")?;
+    let a = app.clone();
+    tauri::async_runtime::spawn_blocking(move || editor::info(&a, &id)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn editor_save(app: AppHandle, id: String, project: Value) -> Result<(), String> {
+    if editor::save(&id, &project)? {
+        let _ = app.emit(EVENT_LIBRARY, ());
+    }
+    Ok(())
+}
+
+/// The look just chosen becomes the one new recordings start with.
+#[tauri::command]
+fn editor_style(app: AppHandle, style: Value) -> Result<(), String> {
+    change(&app, &serde_json::json!({ "style": style }))
+}
+
+/// «+» among the backgrounds: Windows' «Open» dialog; the picture joins the library. Its name, or
+/// `None` when cancelled.
+#[tauri::command]
+async fn bg_add(app: AppHandle, window: WebviewWindow) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        let owner = owner_hwnd(&window);
+        let filter = vec![(i18n::t("Картинки", "Pictures").to_owned(), "*.png;*.jpg;*.jpeg;*.webp".to_owned())];
+        let start = win::Known::Pictures.path();
+        let picked = on_main(&app, move || win::pick_files(owner.map(|h| windows::Win32::Foundation::HWND(h as *mut _)), start.as_deref(), &filter, false)).await??;
+        let Some(file) = picked.into_iter().next() else { return Ok(None) };
+        backgrounds::add(&paths::backgrounds_dir(), Path::new(&file)).map(Some)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, window);
+        Err("Windows only".into())
+    }
+}
+
+/// What the shell's tests share: a mock LuxCast (tauri's mock runtime, no window) and a turn lock for
+/// the tests that touch process-wide state (the interface language).
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
+    use std::sync::{Mutex, MutexGuard};
+
+    use crate::hotkeys::Hotkeys;
+    use crate::settings::Store;
+
+    static TURN: Mutex<()> = Mutex::new(());
+
+    pub fn serial() -> MutexGuard<'static, ()> {
+        TURN.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A fresh folder under the system temp.
+    pub fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("luxcast-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Settings in `dir\settings.json`.
+    pub fn app(dir: &Path) -> tauri::App<tauri::test::MockRuntime> {
+        let store = Store::load(dir.join("settings.json"));
+        tauri::test::mock_builder()
+            .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+            .manage(store)
+            .manage(Hotkeys::default())
+            .manage(crate::record::Recording::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("a mock app")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_change_saves_and_shows() {
+        let _turn = testing::serial();
+        let dir = testing::temp_dir("view");
+        let app = testing::app(&dir);
+        let h = app.handle();
+        let patch = serde_json::json!({"fps": 30, "out_dir": dir.join("out").to_string_lossy(), "lang": "en", "style": {"radius": 14}});
+        let new = settings::merge(&h.state::<Store>().get(), &patch).unwrap();
+        apply(h, new).unwrap();
+        let v = view(h);
+        assert_eq!((v.lang, v.settings.fps), ("en", 30));
+        assert_eq!(PathBuf::from(&v.out_path), dir.join("out"));
+        assert_eq!(v.version, h.package_info().version.to_string());
+        let on_disk = settings::parse(&std::fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(on_disk, v.settings, "the file holds what the window shows");
+        let new = settings::merge(&h.state::<Store>().get(), &serde_json::json!({"lang": "ru"})).unwrap();
+        apply(h, new).unwrap();
+        assert_eq!(view(h).lang, "ru");
+        i18n::set(i18n::Lang::En);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keys_register_pause_and_report() {
+        let _turn = testing::serial();
+        let dir = testing::temp_dir("keys");
+        let app = testing::app(&dir);
+        let h = app.handle();
+        let hk = h.state::<Hotkeys>();
+        // combinations nobody uses, so the test takes nothing from the person's keyboard
+        let mut s = Settings { key_record: "Ctrl+Alt+Shift+F23".into(), key_open: "Ctrl+Alt+Shift+F24".into(), ..Settings::default() };
+        hk.apply(h, &s);
+        assert_eq!((hk.status(Action::Record), hk.status(Action::Open)), (Some(true), Some(true)));
+        hk.pause(h, true, &s);
+        assert!(hk.is_paused());
+        hk.pause(h, false, &s);
+        assert_eq!(hk.status(Action::Record), Some(true), "registered again");
+        // a left-out program in front: the keys go, but a recording's key stays
+        hk.set_recording(h, true, &s);
+        hk.hold_back(h, true, &s);
+        assert_eq!(hk.status(Action::Record), Some(true));
+        hk.hold_back(h, false, &s);
+        hk.set_recording(h, false, &s);
+        s.key_open.clear();
+        s.key_record = "Ctrl+Alt+Nope".into();
+        hk.apply(h, &s);
+        assert_eq!((hk.status(Action::Record), hk.status(Action::Open)), (Some(false), None));
+        hk.apply(h, &Settings { key_record: String::new(), ..s });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_licences_are_inside() {
+        assert!(THIRD_PARTY.contains("SIL OPEN FONT LICENSE"), "the fonts' licence");
+        assert!(THIRD_PARTY.contains("OpenScreen"), "OpenScreen's notice");
+    }
+}
