@@ -140,6 +140,13 @@ pub fn stamp() -> String {
 
 /// The record key (or the tray): the picker when nothing records; while recording, «Stop»; on an
 /// open picker, it closes.
+/// `--selftest flow`: the picker, the plaque and the editor are made, placed and used, but never shown.
+pub static NEVER_SHOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn may_show() -> bool {
+    !NEVER_SHOW.load(Ordering::SeqCst)
+}
+
 pub fn toggle<R: Runtime>(app: &AppHandle<R>) {
     let rec = app.state::<Recording>();
     let st = rec.state().state;
@@ -212,8 +219,10 @@ pub fn pick<R: Runtime>(app: &AppHandle<R>, mode: &str) {
         place(&win);
         set_capture_hidden(&win, false);
         let _ = win.emit_to(PICK, EVENT_PICK, &info);
-        let _ = win.show();
-        let _ = win.set_focus();
+        if may_show() {
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
         return;
     }
     let built = WebviewWindowBuilder::new(app, PICK, WebviewUrl::App("pick.html".into()))
@@ -231,8 +240,10 @@ pub fn pick<R: Runtime>(app: &AppHandle<R>, mode: &str) {
         Ok(win) => {
             place(&win);
             // transparent until the page draws its shade, so it can show at once
-            let _ = win.show();
-            let _ = win.set_focus();
+            if may_show() {
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
         }
         Err(err) => log::warn!("record: cannot open the picker: {err}"),
     }
@@ -422,7 +433,9 @@ fn show_bar<R: Runtime>(app: &AppHandle<R>, m: &Monitor) {
         set_capture_hidden(win, true);
         let _ = win.set_size(PhysicalSize::new(w, h));
         let _ = win.set_position(PhysicalPosition::new(m.left + (m.w - w as i32) / 2, m.top));
-        let _ = win.show();
+        if may_show() {
+            let _ = win.show();
+        }
     };
     if let Some(win) = app.get_webview_window(BAR) {
         place(&win);
@@ -554,6 +567,14 @@ fn stop_with<R: Runtime>(app: &AppHandle<R>, warn: Option<String>) {
         let _ = w.hide();
     }
     recording_windows(app, false);
+    // after a recording the picker and the plaque go for good (made anew next time): a hidden page
+    // that took the mouse while the area was chosen must not keep it over the editor
+    for label in [PICK, BAR] {
+        if let Some(w) = app.get_webview_window(label) {
+            let _ = w.destroy();
+        }
+    }
+    crate::diag::windows(app, "after stop");
     let s = app.state::<Store>().get();
     app.state::<crate::hotkeys::Hotkeys>().set_recording(app, false, &s);
     crate::tray::set_recording(app, false);

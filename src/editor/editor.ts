@@ -81,7 +81,8 @@ async function boot(): Promise<void> {
   }
   const v = await invoke<{ lang: string }>("app_view").catch(() => null);
   setLang(v?.lang);
-  if (isTauri()) void getCurrentWindow().show();
+  // `--selftest editorlive` keeps the window hidden
+  if (isTauri() && !new URLSearchParams(location.search).has("hidden")) void getCurrentWindow().show();
   r = await Renderer.create().catch(() => null);
   if (!r) {
     stage.innerHTML = `<p class="ed-empty">${esc(t("edNoGpu"))}</p>`;
@@ -100,6 +101,15 @@ async function boot(): Promise<void> {
     if (popExport.classList.contains("on") && !popExport.contains(target) && !target.closest?.(".ed-export") && !exporting) popExport.classList.remove("on");
   });
   view.addEventListener("pointerdown", pickCentre);
+  // a press on the title bar: logged with the windows' state (to find what keeps it from moving)
+  head.addEventListener(
+    "pointerdown",
+    (e) => {
+      const el = e.target as HTMLElement;
+      uiLog(`titlebar press on ${el.tagName.toLowerCase()}.${String(el.className || "")} drag=${el.hasAttribute("data-tauri-drag-region")}`);
+    },
+    { capture: true },
+  );
   video.addEventListener("seeked", paintAll);
   video.addEventListener("pause", () => {
     buildTransport();
@@ -154,6 +164,8 @@ async function load(id: string | null): Promise<void> {
   void thumbs();
   // a new project is saved at once (the planner's zooms are part of it)
   if (!o.info.project) saveSoon();
+  // `--selftest flow`: once loaded, the window tries its title bar (dragging, closing), hidden
+  if (new URLSearchParams(location.search).has("probe")) window.setTimeout(() => void import("../common/wintest.ts").then((m) => m.winTest()), 1500);
 }
 
 // ---------------------------------------------------------------- saving and undo
@@ -214,7 +226,7 @@ function buildHead(): void {
   const m = o!.info.meta;
   head.innerHTML = "";
   const left = $("div", "ed-head-left");
-  left.innerHTML = `<svg class="logo" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5V2.5H7M17 2.5H21V6.5M21 12V16H17M7 16H3V12" fill="none" stroke="#ede8e1" stroke-width="2"/><path d="M12 5.25c.22 2.1 1.75 3.7 4 4-2.25.3-3.78 1.9-4 4-.22-2.1-1.75-3.7-4-4 2.25-.3 3.78-1.9 4-4Z" fill="#e09d69"/><path d="M3 20.5H14.5" stroke="#8c867e" stroke-width="1.6"/><path d="M14.5 20.5H21" stroke="#4a4743" stroke-width="1.6"/><path d="M14.5 18.3V22.7" stroke="#ede8e1" stroke-width="1.6"/></svg><b>LUXCAST</b>`;
+  left.innerHTML = `<svg class="logo" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9.5V3H9.5M21 14.5V21H14.5" fill="none" stroke="#ede8e1" stroke-width="2.2"/><path d="M12 7.2c.25 2.4 2.1 4.3 4.8 4.8-2.7.5-4.55 2.4-4.8 4.8-.25-2.4-2.1-4.3-4.8-4.8 2.7-.5 4.55-2.4 4.8-4.8Z" fill="#e09d69"/><circle cx="18" cy="6" r="2.3" fill="#e2574c"/></svg><b>LUXCAST</b>`;
   // back to the list of recordings (the main window); the editor closes, its project saved
   const back = $("button", "ed-back", `<span class="ed-back-arrow">${svg("arrow", 12)}</span><span>${esc(t("edRecordings"))}</span>`) as HTMLButtonElement;
   back.type = "button";
@@ -263,17 +275,32 @@ function buildHead(): void {
     if (popExport.classList.contains("on") && !exporting) popExport.classList.remove("on");
     else if (!exporting) buildExport();
   });
-  const win = (icon: string, title: string, f: () => void): HTMLButtonElement => {
+  // the window's buttons; each press and a failed call go to the log (diag.rs)
+  const win = (icon: string, title: string, name: string, f: () => Promise<unknown>): HTMLButtonElement => {
     const b = $("button", "ed-win", svg(icon, 10)) as HTMLButtonElement;
     b.type = "button";
     b.title = title;
-    b.addEventListener("click", f);
+    b.addEventListener("click", () => {
+      uiLog(`window ${name}`);
+      f().catch((e: unknown) => uiLog(`window ${name} failed: ${String(e)}`));
+    });
     return b;
   };
-  right.append(saved, exp, win("minus", t("minimize"), () => void getCurrentWindow().minimize()), win("area", t("edMaximize"), () => void getCurrentWindow().toggleMaximize()), win("close", t("edClose"), () => void flushSave().then(() => getCurrentWindow().close())));
+  right.append(
+    saved,
+    exp,
+    win("minus", t("minimize"), "minimize", () => getCurrentWindow().minimize()),
+    win("area", t("edMaximize"), "maximize", () => getCurrentWindow().toggleMaximize()),
+    win("close", t("edClose"), "close", () => flushSave().then(() => getCurrentWindow().close())),
+  );
   head.append(left, right);
   head.setAttribute("data-tauri-drag-region", "");
   left.setAttribute("data-tauri-drag-region", "");
+}
+
+/** A line into LuxCast's log (window troubles are found from there). */
+function uiLog(line: string): void {
+  if (isTauri()) void invoke("ui_log", { line }).catch(() => undefined);
 }
 
 // ---------------------------------------------------------------- the preview
@@ -1148,4 +1175,5 @@ function say(text: string, err = false): void {
 
 const q = new URLSearchParams(location.search);
 if (q.has("selftest")) void import("./selftest.ts").then((m) => m.run(q.get("selftest") ?? "gpu", q.get("id")));
+else if (q.has("wintest")) void import("../common/wintest.ts").then((m) => m.winTest());
 else void boot();

@@ -22,6 +22,12 @@ pub fn current() -> Option<String> {
 
 /// Opens the editor on a recording (after «Stop», or from the window's list).
 pub fn open<R: Runtime>(app: &AppHandle<R>, id: &str) {
+    let hidden = crate::record::NEVER_SHOW.load(std::sync::atomic::Ordering::SeqCst);
+    open_page(app, id, if hidden { "editor.html?hidden=1&probe=1" } else { "editor.html" });
+}
+
+/// [`open`] with the page to load (the selftest's keeps the window hidden).
+pub fn open_page<R: Runtime>(app: &AppHandle<R>, id: &str, page: &'static str) {
     if let Ok(mut c) = CURRENT.lock() {
         *c = Some(id.to_owned());
     }
@@ -30,12 +36,13 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, id: &str) {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
+        crate::diag::after_editor_opens(app);
         return;
     }
     let app2 = app.clone();
     // a window is built off the command threads (Windows deadlocks building it from a sync one)
     let _ = app.run_on_main_thread(move || {
-        let built = WebviewWindowBuilder::new(&app2, LABEL, WebviewUrl::App("editor.html".into()))
+        let built = WebviewWindowBuilder::new(&app2, LABEL, WebviewUrl::App(page.into()))
             .title("LuxCast")
             .decorations(false)
             .shadow(true)
@@ -46,7 +53,10 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, id: &str) {
             .build();
         match built {
             // seen by screenshots, as any window (only the corners and the plaque hide, while recording)
-            Ok(win) => crate::square_corners(&win),
+            Ok(win) => {
+                crate::square_corners(&win);
+                crate::diag::after_editor_opens(&app2);
+            }
             Err(err) => log::warn!("editor: cannot open: {err}"),
         }
     });

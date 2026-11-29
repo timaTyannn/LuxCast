@@ -13,6 +13,7 @@ mod apps;
 mod backgrounds;
 mod capture;
 mod demux;
+mod diag;
 mod editor;
 mod export;
 mod faststart;
@@ -105,6 +106,7 @@ fn main() {
             bg_add,
             bg_desktop,
             editor_hub,
+            ui_log,
             export_track,
             export_samples,
             export_begin,
@@ -588,6 +590,17 @@ async fn bg_add(app: AppHandle, window: WebviewWindow) -> Result<Option<String>,
 #[tauri::command]
 async fn bg_desktop() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(|| backgrounds::add_desktop(&paths::backgrounds_dir())).await.map_err(|e| e.to_string())?
+}
+
+/// A line from a page into the log (the editor's title bar: presses and window calls); a press on the
+/// title bar also logs our windows' state (diag.rs).
+#[tauri::command]
+async fn ui_log(app: AppHandle, line: String) {
+    let line: String = line.chars().take(300).collect();
+    log::info!("ui: {line}");
+    if line.starts_with("titlebar press") {
+        diag::windows(&app, "titlebar press");
+    }
 }
 
 /// The editor's «Recordings»: back to the window with the list (the editor closes, its project saved).

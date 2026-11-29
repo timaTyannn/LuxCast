@@ -16,8 +16,8 @@ interface RecordState {
   warn: string | null;
 }
 
-/** LuxCast's mark: the frame's corners around the spark, the timeline under it (as the app icon), 20 px. */
-const MARK = `<svg class="bar-mark" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5V2.5H7M17 2.5H21V6.5M21 12V16H17M7 16H3V12" fill="none" stroke="#ede8e1" stroke-width="2"/><path d="M12 5.25c.22 2.1 1.75 3.7 4 4-2.25.3-3.78 1.9-4 4-.22-2.1-1.75-3.7-4-4 2.25-.3 3.78-1.9 4-4Z" fill="#e09d69"/><path d="M3 20.5H14.5" stroke="#8c867e" stroke-width="1.6"/><path d="M14.5 20.5H21" stroke="#4a4743" stroke-width="1.6"/><path d="M14.5 18.3V22.7" stroke="#ede8e1" stroke-width="1.6"/></svg>`;
+/** LuxCast's mark (as the app icon): two corners across, the spark, the red dot of a recording; 20 px. */
+const MARK = `<svg class="bar-mark" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9.5V3H9.5M21 14.5V21H14.5" fill="none" stroke="#ede8e1" stroke-width="2.2"/><path d="M12 7.2c.25 2.4 2.1 4.3 4.8 4.8-2.7.5-4.55 2.4-4.8 4.8-.25-2.4-2.1-4.3-4.8-4.8 2.7-.5 4.55-2.4 4.8-4.8Z" fill="#e09d69"/><circle cx="18" cy="6" r="2.3" fill="#e2574c"/></svg>`;
 
 const bar = document.createElement("div");
 bar.className = "bar";

@@ -33,6 +33,7 @@ const COMMANDS: &[&str] = &[
     "bg_add",
     "bg_desktop",
     "editor_hub",
+    "ui_log",
     "selftest_report",
     "export_track",
     "export_samples",

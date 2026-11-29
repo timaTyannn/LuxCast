@@ -12,7 +12,9 @@ document.body.classList.add("bg-ink0");
 // the page's own text and pictures are never dragged out
 document.addEventListener("dragstart", (e) => e.preventDefault());
 
-createRoot(document.getElementById("root")!).render(
+// `--selftest windows`: the window tries its title bar, hidden (common/wintest.ts); no interface
+if (new URLSearchParams(location.search).has("wintest")) void import("../common/wintest.ts").then((m) => m.winTest());
+else createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <div
       aria-hidden="true"

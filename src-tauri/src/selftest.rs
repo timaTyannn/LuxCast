@@ -69,6 +69,140 @@ fn affinity(app: &tauri::AppHandle) {
     app.exit(if ok { 0 } else { 1 });
 }
 
+/// `--selftest windows`: the main window and the editor, hidden with their real labels and pages, try
+/// their title bar (dragging, closing; common/wintest.ts) and put the result in their title.
+fn windows(app: &tauri::AppHandle) {
+    use std::sync::{Arc, Mutex};
+    let seen: Arc<Mutex<serde_json::Map<String, serde_json::Value>>> = Arc::default();
+    for (label, page) in [(crate::MAIN, "index.html?wintest=1"), (crate::editor::LABEL, "editor.html?wintest=1")] {
+        let s = seen.clone();
+        let built = WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()))
+            .visible(false)
+            .skip_taskbar(true)
+            .decorations(false)
+            .on_document_title_changed(move |w, title| {
+                if let Some(json) = title.strip_prefix("WINTEST ") {
+                    let v = serde_json::from_str(json).unwrap_or(serde_json::Value::String(json.into()));
+                    s.lock().unwrap().insert(w.label().to_owned(), v);
+                }
+            })
+            .build();
+        if let Err(e) = built {
+            println!("{{\"error\": \"{label}: {e}\"}}");
+        }
+    }
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        let labels = [crate::MAIN, crate::editor::LABEL];
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let closed: Vec<bool> = labels.iter().map(|l| handle.get_webview_window(l).is_none()).collect();
+            if closed.iter().all(|c| *c) || start.elapsed().as_secs() > 20 {
+                let results = seen.lock().unwrap().clone();
+                let ok = closed.iter().all(|c| *c) && labels.iter().all(|l| results.get(*l).and_then(|v| v.get("startDragging")).and_then(|v| v.as_str()).is_some_and(|v| !v.contains("not allowed")));
+                let report = serde_json::json!({ "what": "windows", "ok": ok, "closed": closed, "results": results, "order": labels });
+                println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+                handle.exit(if ok { 0 } else { 1 });
+                return;
+            }
+        }
+    });
+}
+
+/// Times the main thread (where window calls such as dragging, minimising and closing run) for `secs`,
+/// then makes one window call on `label`. Returns the report part.
+fn probe(handle: &tauri::AppHandle, label: &str, secs: u64) -> serde_json::Value {
+    use std::sync::mpsc::channel;
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let mut worst = 0u128;
+    let mut stalls: Vec<(u128, u128)> = Vec::new();
+    while start.elapsed().as_secs() < secs {
+        let (tx, rx) = channel();
+        let t0 = Instant::now();
+        let _ = handle.run_on_main_thread(move || {
+            let _ = tx.send(());
+        });
+        let lat = rx.recv_timeout(Duration::from_secs(5)).map(|_| t0.elapsed().as_millis()).unwrap_or(5000);
+        worst = worst.max(lat);
+        if lat > 250 {
+            stalls.push((start.elapsed().as_millis(), lat));
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    let (tx, rx) = channel();
+    if let Some(w) = handle.get_webview_window(label) {
+        std::thread::spawn(move || {
+            let _ = w.set_title("probe");
+            let _ = tx.send(w.title().ok());
+        });
+    }
+    let title = rx.recv_timeout(Duration::from_secs(5)).ok().flatten();
+    serde_json::json!({ "ok": worst < 1000 && title.as_deref() == Some("probe"), "worst_ms": worst, "stalls": stalls, "title": title })
+}
+
+/// `--selftest flow`: the whole way of an area recording, hidden (the picker, 4 s of recording with the
+/// plaque, «Stop», the editor opening on it), then the main thread is timed in the editor.
+fn flow(app: &tauri::AppHandle) {
+    use std::time::Duration;
+    crate::record::NEVER_SHOW.store(true, std::sync::atomic::Ordering::SeqCst);
+    let h = app.clone();
+    std::thread::spawn(move || {
+        let a = h.clone();
+        let _ = h.run_on_main_thread(move || crate::record::pick(&a, "area"));
+        std::thread::sleep(Duration::from_secs(2));
+        let mut steps = serde_json::Map::new();
+        match crate::record::start(&h, "area", Some([0, 0, 640, 360]), None, true, false) {
+            Ok(st) if st.state == "countdown" => {
+                std::thread::sleep(Duration::from_millis(500));
+                steps.insert("go".into(), serde_json::json!(crate::record::go(&h).err()));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                steps.insert("start".into(), e.into());
+            }
+        }
+        steps.insert("recording".into(), crate::record::state_now(&h).state.into());
+        std::thread::sleep(Duration::from_secs(4));
+        crate::record::stop(&h);
+        let mut waited = 0;
+        while h.get_webview_window(crate::editor::LABEL).is_none() && waited < 100 {
+            std::thread::sleep(Duration::from_millis(100));
+            waited += 1;
+        }
+        steps.insert("editor_ms".into(), (waited * 100).into());
+        // the page loads, then tries its title bar (common/wintest.ts: dragging, then closing itself);
+        // the window gone means its calls went through
+        let mut closed_after = None;
+        for i in 0..150 {
+            std::thread::sleep(Duration::from_millis(100));
+            if h.get_webview_window(crate::editor::LABEL).is_none() {
+                closed_after = Some(i * 100);
+                break;
+            }
+        }
+        let ok = closed_after.is_some() && steps.get("recording").and_then(|v| v.as_str()) == Some("rec");
+        let report = serde_json::json!({ "what": "flow", "ok": ok, "steps": steps, "editor_closed_ms": closed_after });
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        h.exit(if ok { 0 } else { 1 });
+    });
+}
+
+/// `--selftest editorlive <id>`: the editor opened on a recording as after «Stop» (from another thread),
+/// hidden; the main thread is timed for 20 s.
+fn editor_live(app: &tauri::AppHandle, id: String) {
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        crate::editor::open_page(&handle, &id, "editor.html?hidden=1");
+        let p = probe(&handle, crate::editor::LABEL, 20);
+        let ok = p["ok"].as_bool().unwrap_or(false);
+        let report = serde_json::json!({ "what": "editorlive", "ok": ok, "editor": p });
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        handle.exit(if ok { 0 } else { 1 });
+    });
+}
+
 pub fn run(what: String, id: Option<String>) {
     #[cfg(windows)]
     if what == "record" {
@@ -83,6 +217,8 @@ pub fn run(what: String, id: Option<String>) {
         .invoke_handler(tauri::generate_handler![
             selftest_report,
             crate::app_view,
+            crate::record_state,
+            crate::pick_info,
             crate::editor_info,
             crate::editor_save,
             crate::export_track,
@@ -112,6 +248,18 @@ pub fn run(what: String, id: Option<String>) {
                 affinity(app.handle());
                 return Ok(());
             }
+            if what == "windows" {
+                windows(app.handle());
+                return Ok(());
+            }
+            if what == "flow" {
+                flow(app.handle());
+                return Ok(());
+            }
+            if what == "editorlive" {
+                editor_live(app.handle(), id.clone().unwrap_or_default());
+                return Ok(());
+            }
             let url = format!("editor.html?selftest={what}{}", id.as_ref().map(|i| format!("&id={i}")).unwrap_or_default());
             let w = WebviewWindowBuilder::new(app, "selftest", WebviewUrl::App(url.into())).title("LuxCast selftest").visible(false).skip_taskbar(true).inner_size(1280.0, 720.0).build()?;
             let handle = app.handle().clone();
@@ -127,5 +275,10 @@ pub fn run(what: String, id: Option<String>) {
         })
         .build(tauri::generate_context!())
         .expect("error while building the selftest");
-    app.run(|_, _| {});
+    // closing the last window does not end it: every check ends with its own exit code
+    app.run(|_, event| {
+        if let tauri::RunEvent::ExitRequested { code: None, api, .. } = event {
+            api.prevent_exit();
+        }
+    });
 }
