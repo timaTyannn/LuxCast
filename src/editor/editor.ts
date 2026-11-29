@@ -15,7 +15,7 @@ import { setLang, t, size as fmtSize } from "../common/i18n.ts";
 import { svg } from "../common/icons.ts";
 import { runExport, type Choice } from "./exporter.ts";
 import { background, bgUrl, call as invoke, COLORS, demo, fileUrl, GRADIENTS, MESHES, meshCss, open, prepare, type Opened } from "./load.ts";
-import { camera, cutAt, keptRanges, normalizeCuts, outDuration, outSize, pathAt, planZooms, smoothPath, styleOf, toRecording, toVideo, ZOOM_DEPTHS, type Aspect, type Cut, type Project, type Zoom } from "./model.ts";
+import { areaOf, camera, cropOf, cutAt, keptRanges, normalizeCuts, outDuration, outSize, pathAt, planZooms, smoothPath, styleOf, toRecording, toVideo, ZOOM_DEPTHS, type Area, type Aspect, type Cut, type Project, type Zoom } from "./model.ts";
 import { Renderer } from "./render.ts";
 import { sceneAt } from "./scene.ts";
 
@@ -37,6 +37,8 @@ let lastChoice: Choice = { format: "mp4", height: 1080, fps: 60 };
 let bgLib: string[] = [];
 let outLabel = "";
 let outPath = "";
+/** While the crop is chosen on the preview: the rectangle so far (recording px). */
+let cropDraft: Area | null = null;
 
 const P = (): Project => o!.ctx.project;
 const video = document.createElement("video");
@@ -66,12 +68,13 @@ const tlInner = $("div", "ed-tl-inner");
 const popZoom = $("div", "ed-pop ed-pop-zoom");
 const popExport = $("div", "ed-pop ed-pop-export");
 const toast = $("div", "ed-toast");
+const cropUi = $("div", "ed-crop");
 
 // ---------------------------------------------------------------- start
 
 async function boot(): Promise<void> {
   document.body.className = "ed-body";
-  stage.append(view, tag);
+  stage.append(view, tag, cropUi);
   tl.append(tlInner);
   app.append(head, stage, side, tr, tl, popZoom, popExport, toast);
   document.body.append(app);
@@ -136,6 +139,9 @@ async function load(id: string | null): Promise<void> {
   undoStack.length = 0;
   redoStack.length = 0;
   sel = null;
+  cropDraft = null;
+  cropUi.className = "ed-crop";
+  cropUi.innerHTML = "";
   closePop();
   popExport.classList.remove("on");
   const rid = o.info.id;
@@ -153,7 +159,7 @@ async function load(id: string | null): Promise<void> {
   await prepare(r!, o);
   if (!stage.contains(view)) {
     stage.innerHTML = "";
-    stage.append(view, tag);
+    stage.append(view, tag, cropUi);
   }
   buildHead();
   buildSide();
@@ -309,7 +315,7 @@ function uiLog(line: string): void {
 function layout(): void {
   if (!o) return;
   const box = stage.getBoundingClientRect();
-  const [ow, oh] = outSize(P().look.aspect, 1080, o.info.meta);
+  const [ow, oh] = outSize(P().look.aspect, 1080, cropDraft ? o.info.meta : areaOf(o.info.meta, P().crop));
   const a = ow / oh;
   let w = box.width - 40;
   let h = w / a;
@@ -327,8 +333,14 @@ function layout(): void {
 function paint(): void {
   if (!o || !r || !viewCtx || video.readyState < 2) return;
   const tt = video.currentTime;
-  r.draw(viewCtx, video, sceneAt(tt, view.width, view.height, o.ctx));
-  const cam = camera(tt, P().zooms, o.info.meta.w, o.info.meta.h, o.ctx.path);
+  r.draw(viewCtx, video, sceneAt(tt, view.width, view.height, viewCtxNow()));
+  if (cropDraft) {
+    tag.classList.remove("on");
+    placeCrop();
+    return;
+  }
+  const a = areaOf(o.info.meta, P().crop);
+  const cam = camera(tt, P().zooms, a.w, a.h, o.ctx.path, a.x, a.y);
   if (cam.z > 1.01) {
     tag.textContent = `${t("edZoom")} ${cam.z.toFixed(1).replace(".", ",")}×`;
     const vr = view.getBoundingClientRect();
@@ -343,6 +355,142 @@ function paintAll(): void {
   paint();
   paintTimeline();
   paintTime();
+}
+
+/** What the preview draws: the project, or while cropping the whole recording without zooms. */
+function viewCtxNow(): Opened["ctx"] {
+  if (!o || !cropDraft) return o!.ctx;
+  return { ...o.ctx, project: { ...P(), crop: null, zooms: [] } };
+}
+
+// ---------------------------------------------------------------- the crop
+
+/** «Crop the frame»: the whole recording on the preview with the rectangle to drag. */
+function startCrop(): void {
+  if (!o || exporting) return;
+  video.pause();
+  closePop();
+  popExport.classList.remove("on");
+  cropDraft = { ...areaOf(o.info.meta, P().crop) };
+  cropUi.className = "ed-crop on";
+  const edges = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
+  cropUi.innerHTML = `<div class="ed-crop-frame"><div class="ed-crop-box"><span class="ed-crop-size"></span>${edges.map((e) => `<i data-e="${e}"></i>`).join("")}</div></div>`;
+  const bar = $("div", "ed-crop-bar");
+  const btn = (cls: string, html: string, f: () => void): void => {
+    const b = $("button", cls, html) as HTMLButtonElement;
+    b.type = "button";
+    b.addEventListener("click", f);
+    bar.append(b);
+  };
+  btn("ed-btn paper", `<span>${esc(t("edCropDone"))}</span><kbd>ENTER</kbd>`, () => endCrop(true));
+  btn("ed-btn line", `<span>${esc(t("edCropAll"))}</span>`, () => {
+    cropDraft = { x: 0, y: 0, w: o!.info.meta.w, h: o!.info.meta.h };
+    placeCrop();
+  });
+  btn("ed-btn line", `<span>${esc(t("edCropCancel"))}</span><kbd>ESC</kbd>`, () => endCrop(false));
+  cropUi.append(bar);
+  const box = cropUi.querySelector<HTMLElement>(".ed-crop-box")!;
+  box.addEventListener("pointerdown", dragCrop);
+  layout();
+  paint();
+}
+
+/** Done (`keep`) or cancelled: the crop is the project's, the auto zooms are planned anew inside it. */
+function endCrop(keep: boolean): void {
+  if (!o || !cropDraft) return;
+  const next = cropOf(cropDraft, o.info.meta);
+  cropDraft = null;
+  cropUi.className = "ed-crop";
+  cropUi.innerHTML = "";
+  if (keep && JSON.stringify(next) !== JSON.stringify(P().crop)) {
+    snapshot();
+    P().crop = next;
+    if (P().zooms.some((z) => z.auto)) replanZooms();
+    buildSide();
+    buildTimeline();
+    layout();
+    commit(false);
+    return;
+  }
+  layout();
+  paintAll();
+}
+
+/** The rectangle over the preview: the recording's place in the canvas, the crop inside it. */
+function placeCrop(): void {
+  if (!o || !cropDraft) return;
+  const sc = sceneAt(video.currentTime, view.width, view.height, viewCtxNow());
+  const vr = view.getBoundingClientRect();
+  const sr = stage.getBoundingClientRect();
+  const k = vr.width / view.width;
+  const frame = cropUi.querySelector<HTMLElement>(".ed-crop-frame");
+  const box = cropUi.querySelector<HTMLElement>(".ed-crop-box");
+  if (!frame || !box) return;
+  frame.style.left = `${vr.left - sr.left + sc.frame.x * k}px`;
+  frame.style.top = `${vr.top - sr.top + sc.frame.y * k}px`;
+  frame.style.width = `${sc.frame.w * k}px`;
+  frame.style.height = `${sc.frame.h * k}px`;
+  const m = o.info.meta;
+  box.style.left = `${(cropDraft.x / m.w) * 100}%`;
+  box.style.top = `${(cropDraft.y / m.h) * 100}%`;
+  box.style.width = `${(cropDraft.w / m.w) * 100}%`;
+  box.style.height = `${(cropDraft.h / m.h) * 100}%`;
+  const c = cropOf(cropDraft, m) ?? { w: m.w, h: m.h };
+  box.querySelector(".ed-crop-size")!.textContent = `${c.w} × ${c.h}`;
+}
+
+/** Dragging the rectangle (inside: moves it) or an edge or corner (resizes it), at least 64 px a side. */
+function dragCrop(e: PointerEvent): void {
+  if (!o || !cropDraft || e.button !== 0) return;
+  e.preventDefault();
+  const edge = (e.target as HTMLElement).dataset.e ?? "";
+  const frame = cropUi.querySelector<HTMLElement>(".ed-crop-frame")!.getBoundingClientRect();
+  const m = o.info.meta;
+  const s = m.w / frame.width;
+  const start = { ...cropDraft };
+  const x0 = e.clientX;
+  const y0 = e.clientY;
+  const MIN = 64;
+  const mv = (ev: PointerEvent): void => {
+    const dx = (ev.clientX - x0) * s;
+    const dy = (ev.clientY - y0) * s;
+    const c = { ...start };
+    if (!edge) {
+      c.x = Math.min(Math.max(0, start.x + dx), m.w - start.w);
+      c.y = Math.min(Math.max(0, start.y + dy), m.h - start.h);
+    }
+    if (edge.includes("w")) {
+      c.x = Math.min(Math.max(0, start.x + dx), start.x + start.w - MIN);
+      c.w = start.w + start.x - c.x;
+    }
+    if (edge.includes("e")) c.w = Math.min(Math.max(MIN, start.w + dx), m.w - start.x);
+    if (edge.includes("n")) {
+      c.y = Math.min(Math.max(0, start.y + dy), start.y + start.h - MIN);
+      c.h = start.h + start.y - c.y;
+    }
+    if (edge.includes("s")) c.h = Math.min(Math.max(MIN, start.h + dy), m.h - start.y);
+    cropDraft = { x: Math.round(c.x), y: Math.round(c.y), w: Math.round(c.w), h: Math.round(c.h) };
+    placeCrop();
+  };
+  const upf = (): void => {
+    window.removeEventListener("pointermove", mv);
+    window.removeEventListener("pointerup", upf);
+    window.removeEventListener("pointercancel", upf);
+    document.body.style.cursor = "";
+  };
+  document.body.style.cursor = edge ? getComputedStyle(e.target as Element).cursor : "move";
+  window.addEventListener("pointermove", mv);
+  window.addEventListener("pointerup", upf);
+  window.addEventListener("pointercancel", upf);
+}
+
+/** The planner again inside the area: the zooms made by hand stay, the auto ones are made anew. */
+function replanZooms(): number {
+  const a = areaOf(o!.info.meta, P().crop);
+  const planned = planZooms(o!.ctx.log, a.w, a.h, dur, P().look.zoomDepth, P().cuts, a.x, a.y);
+  P().zooms = [...P().zooms.filter((z) => !z.auto), ...planned.map((z, i) => ({ ...z, id: Date.now() + i }))].sort((x, y) => x.t0 - y.t0);
+  P().autoDone = true;
+  return planned.length;
 }
 
 /** A click on the preview while «Centre» is on: the zoom looks there. */
@@ -582,6 +730,28 @@ function buildSide(): void {
   slider(fr, t("edPadding"), 0, 0.2, () => look().padding, (v) => (look().padding = v), pct);
   slider(fr, t("edRadius"), 0, 40, () => look().radius, (v) => (look().radius = Math.round(v)), (v) => `${Math.round(v)}`);
   slider(fr, t("edShadow"), 0, 1, () => look().shadow, (v) => (look().shadow = v), pct);
+  // the crop: chosen on the preview
+  const cropRow = $("div", "ed-crop-row");
+  const cropBtn = $("button", "ed-btn line", `${svg("area", 14)}<span>${esc(t("edCrop"))}</span>`) as HTMLButtonElement;
+  cropBtn.type = "button";
+  cropBtn.addEventListener("click", startCrop);
+  cropRow.append(cropBtn);
+  const crop = P().crop;
+  if (crop) {
+    const off = $("button", "ed-link", esc(t("edCropOff"))) as HTMLButtonElement;
+    off.type = "button";
+    off.addEventListener("click", () => {
+      snapshot();
+      P().crop = null;
+      if (P().zooms.some((z) => z.auto)) replanZooms();
+      buildSide();
+      buildTimeline();
+      layout();
+      commit(false);
+    });
+    cropRow.append($("span", "ed-note", esc(t("edCropped", `${crop.w} × ${crop.h}`))), off);
+  }
+  fr.append(cropRow);
   // the cursor
   const cu = section(t("edCursor"));
   const noCursor = !o.ctx.log.moves.length;
@@ -615,15 +785,13 @@ function buildSide(): void {
   again.type = "button";
   again.addEventListener("click", () => {
     snapshot();
-    const planned = planZooms(o!.ctx.log, o!.info.meta.w, o!.info.meta.h, dur, look().zoomDepth, P().cuts);
-    // the zooms made by hand stay; the auto ones are made anew
-    P().zooms = [...P().zooms.filter((z) => !z.auto), ...planned.map((z, i) => ({ ...z, id: Date.now() + i }))].sort((a, b) => a.t0 - b.t0);
-    P().autoDone = true;
-    if (!planned.length) say(t("edZoomNone"));
+    if (!replanZooms()) say(t("edZoomNone"));
     buildTimeline();
     commit();
   });
   zo.append(again, $("p", "ed-note", esc(t("edZoomLine"))));
+  // the camera's moves smeared as a camera would (preview and export alike)
+  slider(zo, t("edMotionBlur"), 0, 1, () => look().motionBlur, (v) => (look().motionBlur = v), pct);
   // the sound
   const so = section(t("edSound"));
   slider(
@@ -702,7 +870,8 @@ function paintTime(): void {
 function addZoomHere(): void {
   if (!o) return;
   const tt = video.currentTime;
-  const p = pathAt(o.ctx.path, tt * 1000) ?? [o.info.meta.w / 2, o.info.meta.h / 2];
+  const ar = areaOf(o.info.meta, P().crop);
+  const p = pathAt(o.ctx.path, tt * 1000) ?? [ar.x + ar.w / 2, ar.y + ar.h / 2];
   snapshot();
   const z: Zoom = { id: Date.now(), t0: tt, t1: Math.min(dur, tt + 2.5), z: P().look.zoomDepth, cx: p[0], cy: p[1], follow: false, auto: false };
   P().zooms = [...P().zooms, z].sort((a, b) => a.t0 - b.t0);
@@ -834,7 +1003,8 @@ function newBlock(e: PointerEvent, kind: "zoom" | "cut"): void {
   if (!o) return;
   const t0 = tOf(e.clientX);
   snapshot();
-  const p = pathAt(o.ctx.path, t0 * 1000) ?? [o.info.meta.w / 2, o.info.meta.h / 2];
+  const ar = areaOf(o.info.meta, P().crop);
+  const p = pathAt(o.ctx.path, t0 * 1000) ?? [ar.x + ar.w / 2, ar.y + ar.h / 2];
   const id = Date.now();
   const make = (t1: number): void => {
     const [a, b] = t1 >= t0 ? [t0, t1] : [t1, t0];
@@ -1060,7 +1230,8 @@ function buildExport(): void {
     }
     buildExport();
   });
-  const src = outSize(P().look.aspect, o.info.meta.h, o.info.meta)[1];
+  const area = areaOf(o.info.meta, P().crop);
+  const src = outSize(P().look.aspect, area.h, area)[1];
   const sizes: Array<[number, string]> = choice.format === "gif" ? [[360, "360p"], [480, "480p"], [720, "720p"]] : [[720, "720p"], [1080, "1080p"], [1440, "1440p"], ...(src === 720 || src === 1080 || src === 1440 ? [] : ([[src, t("exSource")]] as Array<[number, string]>))];
   segs(row(t("exSize")), sizes, () => choice.height, (v) => (choice.height = v));
   segs(row(t("exFps")), (choice.format === "gif" ? [10, 15, 24] : [30, 60]).map((f) => [f, String(f)] as [number, string]), () => choice.fps, (v) => (choice.fps = v));
@@ -1127,6 +1298,13 @@ async function startExport(choice: Choice): Promise<void> {
 
 function keys(e: KeyboardEvent): void {
   if ((e.target as Element).closest?.("input, textarea")) return;
+  if (cropDraft) {
+    if (e.key === "Enter" || e.key === "Escape") {
+      e.preventDefault();
+      endCrop(e.key === "Enter");
+    }
+    return;
+  }
   if (e.key === "Escape") {
     if (exporting) cancelExport = true;
     else if (popExport.classList.contains("on")) popExport.classList.remove("on");

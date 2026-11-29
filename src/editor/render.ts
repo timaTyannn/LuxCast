@@ -43,6 +43,9 @@ export interface Scene {
   shadow: number;
   /** The part of the recording seen (0 … 1 of its size): the camera. */
   crop: { x: number; y: number; w: number; h: number };
+  /** The same a moment before (the motion blur's shutter), and in how many steps to smear between. */
+  cropBefore: { x: number; y: number; w: number; h: number };
+  blurSteps: number;
   sprites: Sprite[];
 }
 
@@ -58,10 +61,11 @@ struct U {
   cover: vec4f,
   radius: f32,
   scale: f32,
-  pad0: f32,
+  steps: f32,
   pad1: f32,
   blobPos: array<vec4f, 4>,
   blobCol: array<vec4f, 4>,
+  cropBefore: vec4f,
 };
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var samp: sampler;
@@ -121,7 +125,15 @@ fn rounded(p: vec2f, c: vec2f, half: vec2f, r: f32) -> f32 {
   let d = rounded(p, c, half, u.radius);
   let inside = clamp(0.5 - d, 0.0, 1.0);
   let uv = clamp((p - u.frame.xy) / u.frame.zw, vec2f(0.0), vec2f(1.0));
-  let v = textureSampleBaseClampToEdge(vid, samp, u.crop.xy + uv * u.crop.zw).rgb;
+  // the motion blur: the picture taken along the camera's way over the shutter (one step when it stands)
+  let n = max(1, i32(u.steps));
+  var v = vec3f(0.0);
+  for (var i = 0; i < n; i++) {
+    let k = (f32(i) + 0.5) / f32(n);
+    let cr = mix(u.cropBefore, u.crop, k);
+    v += textureSampleBaseClampToEdge(vid, samp, cr.xy + uv * cr.zw).rgb;
+  }
+  v = v / f32(n);
   col = mix(col, v, inside);
   return vec4f(col, 1.0);
 }
@@ -306,7 +318,8 @@ export class Renderer {
       const sy = sc.H / (bg.bitmap.height * s);
       u.set([sx, sy, (1 - sx) / 2, (1 - sy) / 2], 20);
     } else u.set([1, 1, 0, 0], 20);
-    u.set([sc.frame.r, sc.H / 1080, 0, 0], 24);
+    u.set([sc.frame.r, sc.H / 1080, sc.blurSteps, 0], 24);
+    u.set([sc.cropBefore.x, sc.cropBefore.y, sc.cropBefore.w, sc.cropBefore.h], 60);
     if (bg.kind === "mesh") {
       bg.blobs.slice(0, 4).forEach((b, i) => {
         u.set([b.x, b.y, b.r, 0], 28 + i * 4);

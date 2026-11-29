@@ -3,7 +3,7 @@
  * sits, what the camera sees, the cursor and the click rings. The preview and the export both build
  * their frames here.
  */
-import { bounce, camera, frameRect, idleFade, pathAt, shapeAt, type CursorLog, type Meta, type Project } from "./model.ts";
+import { areaOf, bounce, camera, frameRect, idleFade, pathAt, shapeAt, type CursorLog, type Meta, type Project } from "./model.ts";
 import type { Scene, Sprite } from "./render.ts";
 
 /** A cursor shape's place in the atlas and its size and hot spot (recording px). */
@@ -28,15 +28,44 @@ export interface Ctx {
 const RING = 28;
 const RING_MS = 400;
 
-export function sceneAt(t: number, W: number, H: number, c: Ctx): Scene {
+/** The part of the recording the camera sees at `t` (0 … 1 of the recording's size). */
+function viewAt(t: number, c: Ctx): { x: number; y: number; w: number; h: number } {
+  const { meta, project: p } = c;
+  const a = areaOf(meta, p.crop);
+  const cam = camera(t, p.zooms, a.w, a.h, c.path, a.x, a.y);
+  const vw = a.w / cam.z;
+  const vh = a.h / cam.z;
+  return { x: (cam.cx - vw / 2) / meta.w, y: (cam.cy - vh / 2) / meta.h, w: vw / meta.w, h: vh / meta.h };
+}
+
+/**
+ * The frame at `t`. `fps`: the frames a second it is shown at; with motion blur on, the camera's view a
+ * share of a frame earlier goes with it (the shutter), and the renderer smears the picture between the
+ * two, in as many steps as the move is long in pixels (none when the camera stands).
+ */
+export function sceneAt(t: number, W: number, H: number, c: Ctx, fps = 60): Scene {
   const { meta, project: p, log } = c;
   const look = p.look;
-  const fr = frameRect(W, H, look, meta);
-  const cam = camera(t, p.zooms, meta.w, meta.h, c.path);
-  const vw = meta.w / cam.z;
-  const vh = meta.h / cam.z;
-  const vx = cam.cx - vw / 2;
-  const vy = cam.cy - vh / 2;
+  const area = areaOf(meta, p.crop);
+  const fr = frameRect(W, H, look, area);
+  const view = viewAt(t, c);
+  const vw = view.w * meta.w;
+  const vh = view.h * meta.h;
+  const vx = view.x * meta.w;
+  const vy = view.y * meta.h;
+  let before = view;
+  let steps = 1;
+  if (look.motionBlur > 0) {
+    before = viewAt(Math.max(0, t - look.motionBlur / fps), c);
+    // how far the frame's corners move on the screen over the shutter
+    const px = (v: { x: number; y: number; w: number; h: number }, qx: number, qy: number): [number, number] => [((v.x + qx * v.w - view.x) / view.w) * fr.w, ((v.y + qy * v.h - view.y) / view.h) * fr.h];
+    let most = 0;
+    for (const [qx, qy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+      const [ax, ay] = px(before, qx, qy);
+      most = Math.max(most, Math.hypot(ax - qx * fr.w, ay - qy * fr.h));
+    }
+    steps = Math.max(1, Math.min(16, Math.ceil(most / 1.5)));
+  }
   // recording px → frame px
   const k = fr.w / vw;
   const map = (x: number, y: number): [number, number] => [fr.x + (x - vx) * k, fr.y + (y - vy) * k];
@@ -77,7 +106,9 @@ export function sceneAt(t: number, W: number, H: number, c: Ctx): Scene {
     H,
     frame: fr,
     shadow: look.shadow,
-    crop: { x: vx / meta.w, y: vy / meta.h, w: vw / meta.w, h: vh / meta.h },
+    crop: view,
+    cropBefore: steps > 1 ? before : view,
+    blurSteps: steps,
     sprites,
   };
 }

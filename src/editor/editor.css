@@ -188,6 +188,30 @@ body.ed-body { margin: 0; width: 100%; height: 100%; overflow: hidden; backgroun
 .ed-head-line { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--paper); pointer-events: none; }
 .ed-head-line::before { content: ""; position: absolute; left: -5px; top: 0; width: 12px; height: 10px; clip-path: polygon(0 0, 100% 0, 50% 100%); background: var(--paper); }
 
+/* the crop: the whole recording on the preview, the rectangle with its handles, the rest dimmed */
+.ed-crop { display: none; }
+.ed-crop.on { display: block; position: absolute; inset: 0; z-index: 3; }
+.ed-crop-frame { position: absolute; overflow: hidden; border-radius: 6px; }
+.ed-crop-box { position: absolute; box-sizing: border-box; border: 1.5px solid var(--paper); box-shadow: 0 0 0 9999px rgba(11, 11, 11, 0.62); cursor: move; touch-action: none; }
+.ed-crop-box::before,
+.ed-crop-box::after { content: ""; position: absolute; pointer-events: none; border: 0 solid rgba(237, 232, 225, 0.28); }
+.ed-crop-box::before { left: 33.33%; right: 33.33%; top: 0; bottom: 0; border-width: 0 1px; }
+.ed-crop-box::after { top: 33.33%; bottom: 33.33%; left: 0; right: 0; border-width: 1px 0; }
+.ed-crop-size { position: absolute; left: 8px; top: 8px; z-index: 1; height: 22px; padding: 0 8px; border-radius: 8px; background: rgba(11, 11, 11, 0.85); font: 400 11px/22px var(--mono); letter-spacing: 0.04em; pointer-events: none; white-space: nowrap; }
+.ed-crop-box i { position: absolute; z-index: 2; width: 14px; height: 14px; margin: -7px 0 0 -7px; box-sizing: border-box; border: 1.5px solid var(--ink0); background: var(--paper); }
+.ed-crop-box i[data-e="nw"] { left: 0; top: 0; cursor: nwse-resize; }
+.ed-crop-box i[data-e="n"] { left: 50%; top: 0; cursor: ns-resize; }
+.ed-crop-box i[data-e="ne"] { left: 100%; top: 0; cursor: nesw-resize; }
+.ed-crop-box i[data-e="e"] { left: 100%; top: 50%; cursor: ew-resize; }
+.ed-crop-box i[data-e="se"] { left: 100%; top: 100%; cursor: nwse-resize; }
+.ed-crop-box i[data-e="s"] { left: 50%; top: 100%; cursor: ns-resize; }
+.ed-crop-box i[data-e="sw"] { left: 0; top: 100%; cursor: nesw-resize; }
+.ed-crop-box i[data-e="w"] { left: 0; top: 50%; cursor: ew-resize; }
+.ed-crop-bar { position: absolute; left: 50%; bottom: 14px; display: flex; gap: 8px; padding: 8px; border: 1px solid var(--l1); border-radius: 14px; background: rgba(11, 11, 11, 0.92); transform: translateX(-50%); box-shadow: var(--shadow); }
+.ed-crop-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 8px; }
+.ed-crop-row .ed-note { flex: 1 1 auto; }
+.ed-crop-row .ed-link { margin: 0; }
+
 /* popovers: a zoom's settings, the export */
 .ed-pop { position: fixed; display: none; z-index: 5; padding: 16px 18px; box-sizing: border-box; border: 1px solid var(--l1); border-radius: 14px; background: var(--ink0); box-shadow: var(--shadow); }
 .ed-pop.on { display: block; }

@@ -25,6 +25,11 @@ export async function run(what: string, id: string | null): Promise<void> {
       o.ctx.project.cuts = [{ id: 1, t0: 1, t1: 2 }];
       o.ctx.project.look.aspect = "1:1";
       report.cut = await runExport(r, o.ctx, o.info.id, { format: "mp4", height: 720, fps: 30 }, () => undefined, () => false);
+      // cropped to a 16:9 piece, in its own proportion: 1280 × 720
+      o.ctx.project.cuts = [];
+      o.ctx.project.look.aspect = "auto";
+      o.ctx.project.crop = { x: 100, y: 50, w: 640, h: 360 };
+      report.crop = await runExport(r, o.ctx, o.info.id, { format: "mp4", height: 720, fps: 60 }, () => undefined, () => false);
     } catch (e) {
       report.error = String(e instanceof Error ? `${e.name}: ${e.message}` : e);
     }

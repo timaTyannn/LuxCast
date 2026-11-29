@@ -5,7 +5,7 @@
  */
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { buildAtlas } from "./atlas.ts";
-import { planZooms, projectOf, smoothPath, type CursorLog, type Meta, type Project } from "./model.ts";
+import { areaOf, planZooms, projectOf, smoothPath, type CursorLog, type Meta, type Project } from "./model.ts";
 import { hex, type Bg, type Renderer } from "./render.ts";
 import type { Ctx } from "./scene.ts";
 
@@ -96,7 +96,8 @@ export async function open(id: string | null): Promise<Opened> {
   const project: Project = projectOf(info.project, info.meta, info.style);
   if (!info.project) {
     // a new project: the planner's zooms at the last style's depth
-    project.zooms = planZooms(cursor, info.meta.w, info.meta.h, info.meta.duration_ms / 1000, project.look.zoomDepth);
+    const a = areaOf(info.meta, project.crop);
+    project.zooms = planZooms(cursor, a.w, a.h, info.meta.duration_ms / 1000, project.look.zoomDepth, [], a.x, a.y);
     project.autoDone = true;
     if (!info.meta.system_audio) project.volume.system = 0;
     if (!info.meta.mic) project.volume.mic = 0;

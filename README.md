@@ -23,11 +23,12 @@ makes no network requests.
   so the editor draws it anew.
 - **The sound apart.** The PC's sound and the microphone are two tracks with their own volumes. Picture,
   sound and cursor run on one clock: they stay together, pauses included.
-- **The editor.** A background (a gradient, a colour or your own picture), padding, corner radius and
-  shadow; the cursor's size and smoothing, click rings, a bounce on click, hiding it when it stands still;
-  auto-zoom on clicks (made once, «Auto-zoom again» redoes it) and your own zooms on the timeline, each
-  with its depth, its centre or following the cursor; pieces cut out; 16:9, 9:16, 1:1, 4:3 or as
-  recorded. Every change is saved by itself, and the look becomes the one new recordings start with.
+- **The editor.** A background (a mesh or plain gradient, a colour, your own picture or your desktop's
+  wallpaper), padding, corner radius and shadow; the frame cropped to the part that matters; the cursor's
+  size and smoothing, click rings, a bounce on click, hiding it when it stands still; auto-zoom on clicks
+  (made once, «Auto-zoom again» redoes it) and your own zooms on the timeline, each with its depth, its
+  centre or following the cursor, with motion blur while the camera moves; pieces cut out; 16:9, 9:16,
+  1:1, 4:3 or as recorded. Every change is saved by itself, and the look becomes the one new recordings start with.
 - **Export.** MP4 (H.264 and AAC; 720p, 1080p, 1440p or the recording's own size; 30 or 60 frames a
   second) or GIF (360p to 720p, 10 to 24 frames a second), faster than real time on the video card.
   The preview and the export use the same drawing, so the file is what you saw.

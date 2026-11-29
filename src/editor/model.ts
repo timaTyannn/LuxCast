@@ -73,6 +73,14 @@ export interface Cut {
 
 export type Aspect = "auto" | "16:9" | "9:16" | "1:1" | "4:3";
 
+/** A part of the recording, recording px: the crop, or all of it. */
+export interface Area {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 export interface Look {
   /** `color:<id>` | `gradient:<id>` | `mesh:<id>` | `image:<library name>` */
   bg: string;
@@ -94,6 +102,8 @@ export interface Look {
   /** The planner's depth for new auto zooms. */
   zoomDepth: number;
   aspect: Aspect;
+  /** Motion blur while the camera moves: the shutter, a share of a frame (0 … 1; 0 is none). */
+  motionBlur: number;
 }
 
 export interface Project {
@@ -105,6 +115,8 @@ export interface Project {
   /** The planner ran on this recording (it runs once by itself; later only on «Auto-zoom again»). */
   autoDone: boolean;
   volume: { system: number; mic: number };
+  /** The part of the recording kept (recording px), or none: all of it. */
+  crop: Area | null;
 }
 
 export const DEFAULT_LOOK: Look = {
@@ -120,10 +132,11 @@ export const DEFAULT_LOOK: Look = {
   clickBounce: true,
   zoomDepth: 1.5,
   aspect: "auto",
+  motionBlur: 0.5,
 };
 
 /** The look's keys the settings keep as «the last style» (simple values only). */
-export const STYLE_KEYS: Array<keyof Look> = ["bg", "padding", "radius", "shadow", "cursorSize", "cursorSmooth", "cursorShow", "cursorHide", "clickRing", "clickBounce", "zoomDepth", "aspect"];
+export const STYLE_KEYS: Array<keyof Look> = ["bg", "padding", "radius", "shadow", "cursorSize", "cursorSmooth", "cursorShow", "cursorHide", "clickRing", "clickBounce", "zoomDepth", "aspect", "motionBlur"];
 
 const clamp = (v: number, a: number, b: number): number => Math.min(Math.max(v, a), b);
 const num = (v: unknown, d: number, a: number, b: number): number => (typeof v === "number" && Number.isFinite(v) ? clamp(v, a, b) : d);
@@ -148,7 +161,30 @@ export function lookOf(raw: unknown): Look {
     clickBounce: bool(r.clickBounce, d.clickBounce),
     zoomDepth: num(r.zoomDepth, d.zoomDepth, 1.1, 3),
     aspect,
+    motionBlur: num(r.motionBlur, d.motionBlur, 0, 1),
   };
+}
+
+/** What the editor shows of the recording: the crop, else all of it. */
+export function areaOf(meta: { w: number; h: number }, crop: Area | null): Area {
+  return crop ?? { x: 0, y: 0, w: meta.w, h: meta.h };
+}
+
+/** A crop from anything: inside the recording, at least 64 px a side, even sizes; none when it is all. */
+export function cropOf(raw: unknown, meta: { w: number; h: number }): Area | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const n = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? Math.round(v) : Number.NaN);
+  let [x, y, w, h] = [n(r.x), n(r.y), n(r.w), n(r.h)];
+  if ([x, y, w, h].some(Number.isNaN)) return null;
+  x = clamp(x, 0, meta.w - 64);
+  y = clamp(y, 0, meta.h - 64);
+  w = clamp(w, 64, meta.w - x);
+  h = clamp(h, 64, meta.h - y);
+  w -= w % 2;
+  h -= h % 2;
+  if (x === 0 && y === 0 && w >= meta.w - 1 && h >= meta.h - 1) return null;
+  return { x, y, w, h };
 }
 
 /** The style the settings keep: the look's simple values. */
@@ -178,6 +214,7 @@ export function projectOf(raw: unknown, meta: Meta, style: unknown): Project {
     cuts,
     autoDone: !!r?.autoDone,
     volume: { system: num(vol.system, 1, 0, 2), mic: num(vol.mic, 1, 0, 2) },
+    crop: cropOf(r?.crop, meta),
   };
 }
 
@@ -266,11 +303,11 @@ interface Click {
  * closer than 2.5 s join when they fit together (the camera pans instead of going out and in), else the
  * one with fewer clicks goes. The centre is the box's middle; auto zooms follow the cursor.
  */
-export function planZooms(log: CursorLog, w: number, h: number, dur: number, depth: number, cuts: Cut[] = []): Zoom[] {
+export function planZooms(log: CursorLog, w: number, h: number, dur: number, depth: number, cuts: Cut[] = [], ox = 0, oy = 0): Zoom[] {
   const clicks: Click[] = log.clicks
     .filter((c) => c[3] === 0 && c[4] < 600)
     .map((c) => ({ t: c[0] / 1000, x: c[1], y: c[2] }))
-    .filter((c) => c.x >= 0 && c.y >= 0 && c.x <= w && c.y <= h)
+    .filter((c) => c.x >= ox && c.y >= oy && c.x <= ox + w && c.y <= oy + h)
     .filter((c) => c.t >= 0.5 && c.t <= dur - 1 && !cutAt(c.t, cuts))
     .sort((a, b) => a.t - b.t);
   const fits = (g: Click[]): boolean => {
@@ -365,11 +402,11 @@ export interface Cam {
   cy: number;
 }
 
-/** The view's centre kept so the zoomed view stays inside the recording. */
-export function clampCam(c: Cam, w: number, h: number): Cam {
+/** The view's centre kept so the zoomed view stays inside the area (w × h at ox, oy: the crop). */
+export function clampCam(c: Cam, w: number, h: number, ox = 0, oy = 0): Cam {
   const hw = w / (2 * c.z);
   const hh = h / (2 * c.z);
-  return { z: c.z, cx: clamp(c.cx, hw, w - hw), cy: clamp(c.cy, hh, h - hh) };
+  return { z: c.z, cx: clamp(c.cx, ox + hw, ox + w - hw), cy: clamp(c.cy, oy + hh, oy + h - hh) };
 }
 
 type Path = Array<[number, number, number]>;
@@ -382,13 +419,13 @@ const followCache = new WeakMap<Path, Map<string, Path>>();
  * moves inside the middle 60 % of the zoomed view, and glides after it (a soft spring) when it goes
  * further, so the cursor never leaves the picture and small moves do not shake it.
  */
-export function followCentres(k: Zoom, w: number, h: number, path: Path): Path {
+export function followCentres(k: Zoom, w: number, h: number, path: Path, ox = 0, oy = 0): Path {
   let byPath = followCache.get(path);
   if (!byPath) {
     byPath = new Map();
     followCache.set(path, byPath);
   }
-  const key = `${k.t0}|${k.t1}|${k.z}|${k.cx}|${k.cy}|${w}|${h}`;
+  const key = `${k.t0}|${k.t1}|${k.z}|${k.cx}|${k.cy}|${w}|${h}|${ox}|${oy}`;
   const hit = byPath.get(key);
   if (hit) return hit;
   const ramp = rampOf(k.z);
@@ -397,7 +434,7 @@ export function followCentres(k: Zoom, w: number, h: number, path: Path): Path {
   const zone = 0.6;
   const hw = (w / (2 * k.z)) * zone;
   const hh = (h / (2 * k.z)) * zone;
-  const start = clampCam({ z: k.z, cx: k.cx, cy: k.cy }, w, h);
+  const start = clampCam({ z: k.z, cx: k.cx, cy: k.cy }, w, h, ox, oy);
   let cx = start.cx;
   let cy = start.cy;
   let vx = 0;
@@ -419,7 +456,7 @@ export function followCentres(k: Zoom, w: number, h: number, path: Path): Path {
     vy += (om * om * (ty - cy) - 2 * om * vy) * dt;
     cx += vx * dt;
     cy += vy * dt;
-    const c = clampCam({ z: k.z, cx, cy }, w, h);
+    const c = clampCam({ z: k.z, cx, cy }, w, h, ox, oy);
     out.push([ms, c.cx, c.cy]);
   }
   if (byPath.size > 200) byPath.clear();
@@ -434,14 +471,15 @@ export function followCentres(k: Zoom, w: number, h: number, path: Path): Path {
  * view pans straight to it instead of going out and in. A zoom that follows the cursor looks where
  * [`followCentres`] says; `path` is the cursor's.
  */
-export function camera(t: number, zooms: Zoom[], w: number, h: number, path: Path): Cam {
-  const wide: Cam = { z: 1, cx: w / 2, cy: h / 2 };
+export function camera(t: number, zooms: Zoom[], w: number, h: number, path: Path, ox = 0, oy = 0): Cam {
+  const wide: Cam = { z: 1, cx: ox + w / 2, cy: oy + h / 2 };
+  const fit = (c: Cam): Cam => clampCam(c, w, h, ox, oy);
   const target = (k: Zoom, at: number): Cam => {
     if (k.follow && path.length) {
-      const c = pathAt(followCentres(k, w, h, path), at * 1000);
+      const c = pathAt(followCentres(k, w, h, path, ox, oy), at * 1000);
       if (c) return { z: k.z, cx: c[0], cy: c[1] };
     }
-    return clampCam({ z: k.z, cx: k.cx, cy: k.cy }, w, h);
+    return fit({ z: k.z, cx: k.cx, cy: k.cy });
   };
   const ks = zooms;
   for (let i = 0; i < ks.length; i++) {
@@ -458,14 +496,14 @@ export function camera(t: number, zooms: Zoom[], w: number, h: number, path: Pat
       const a = target(k, t);
       const b = target(next, t);
       const x = panEase((t - k.t1) / Math.max(0.4, next.t0 - k.t1));
-      return clampCam(mix(a, b, x), w, h);
+      return fit(mix(a, b, x));
     }
     const tgt = target(k, t);
     if (t < k.t1) {
       if (fromPrev) return tgt;
-      return clampCam(mix(wide, tgt, zoomEase((t - k.t0) / ramp)), w, h);
+      return fit(mix(wide, tgt, zoomEase((t - k.t0) / ramp)));
     }
-    return clampCam(mix(tgt, wide, zoomEase((t - k.t1) / ramp)), w, h);
+    return fit(mix(tgt, wide, zoomEase((t - k.t1) / ramp)));
   }
   return wide;
 }

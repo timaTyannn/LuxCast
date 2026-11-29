@@ -6,7 +6,7 @@
  * makes the palette and the file).
  */
 import { invoke } from "@tauri-apps/api/core";
-import { keptRanges, outDuration, outSize, toRecording } from "./model.ts";
+import { areaOf, keptRanges, outDuration, outSize, toRecording } from "./model.ts";
 import type { Renderer } from "./render.ts";
 import { sceneAt, type Ctx } from "./scene.ts";
 
@@ -57,7 +57,7 @@ export function avcCodec(w: number, h: number, fps: number): string[] {
 export async function runExport(r: Renderer, ctx: Ctx, id: string, choice: Choice, progress: (p: number) => void, cancelled: () => boolean): Promise<Done> {
   const { meta, project: p } = ctx;
   const dur = meta.duration_ms / 1000;
-  const [W, H] = outSize(p.look.aspect, choice.height, meta);
+  const [W, H] = outSize(p.look.aspect, choice.height, areaOf(meta, p.crop));
   const fps = choice.fps;
   const kept = keptRanges(p.cuts, dur);
   const total = Math.max(1, Math.floor(outDuration(p.cuts, dur) * fps));
@@ -157,7 +157,7 @@ export async function runExport(r: Renderer, ctx: Ctx, id: string, choice: Choic
     const emit = async (frame: VideoFrame): Promise<void> => {
       const t = toRecording(n / fps, p.cuts, dur);
       let t0 = performance.now();
-      r.draw(gpuCtx, frame, sceneAt(t, W, H, ctx));
+      r.draw(gpuCtx, frame, sceneAt(t, W, H, ctx, choice.fps));
       tick("draw", t0);
       t0 = performance.now();
       const bmp = canvas.transferToImageBitmap();

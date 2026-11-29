@@ -1,6 +1,6 @@
 /** The editor's model (`bun test`). */
 import { describe, expect, test } from "bun:test";
-import { bounce, camera, clampCam, cutAt, DEFAULT_LOOK, followCentres, frameRect, idleFade, keptRanges, lookOf, mix, normalizeCuts, outDuration, outSize, panEase, pathAt, planZooms, projectOf, rampOf, shapeAt, smoothPath, spring, styleOf, toRecording, toVideo, zoomEase, type CursorLog, type Meta, type Zoom } from "./model.ts";
+import { areaOf, bounce, camera, clampCam, cropOf, cutAt, DEFAULT_LOOK, followCentres, frameRect, idleFade, keptRanges, lookOf, mix, normalizeCuts, outDuration, outSize, panEase, pathAt, planZooms, projectOf, rampOf, shapeAt, smoothPath, spring, styleOf, toRecording, toVideo, zoomEase, type CursorLog, type Meta, type Zoom } from "./model.ts";
 
 const meta: Meta = { id: "1", name: "Запись", created: 0, source: "area", w: 1920, h: 1080, fps: 60, duration_ms: 60_000, system_audio: true, mic: false };
 const log = (clicks: CursorLog["clicks"], moves: CursorLog["moves"] = []): CursorLog => ({ version: 1, w: 1920, h: 1080, moves, clicks, shapes: [[0, 0], [5000, -1], [6000, 1]], kinds: [] });
@@ -154,7 +154,7 @@ describe("the project", () => {
     const l = lookOf({ bg: "image:bg-1.png", padding: 5, aspect: "21:9", cursorShow: "yes" });
     expect([l.bg, l.padding, l.aspect, l.cursorShow]).toEqual(["image:bg-1.png", 0.2, "auto", true]);
     expect(lookOf({ bg: "image:../x" }).bg).toBe(DEFAULT_LOOK.bg);
-    expect(Object.keys(styleOf(DEFAULT_LOOK)).length).toBe(12);
+    expect(Object.keys(styleOf(DEFAULT_LOOK)).length).toBe(13);
   });
   test("a saved project is read back inside the recording", () => {
     const p = projectOf({ name: " Демо ", zooms: [{ id: 1, t0: 1, t1: 99, z: 9, cx: 5000, cy: 10, follow: 1 }, { t0: 5, t1: 5.1 }], cuts: [{ id: 1, t0: 0, t1: 2 }], volume: { system: 3 } }, meta, { radius: 20 });
@@ -175,5 +175,30 @@ describe("the project", () => {
     expect(outSize("auto", 720, { w: 1001, h: 500 })).toEqual([1440, 720]);
     const f = frameRect(1920, 1080, { ...DEFAULT_LOOK, padding: 0.1 }, meta);
     expect([Math.round(f.x), Math.round(f.y), Math.round(f.w), Math.round(f.h)]).toEqual([192, 108, 1536, 864]);
+  });
+});
+
+describe("the crop", () => {
+  test("is kept inside, at least 64 px, even; all of it is no crop", () => {
+    expect(cropOf({ x: 100.4, y: 50, w: 801, h: 451 }, meta)).toEqual({ x: 100, y: 50, w: 800, h: 450 });
+    expect(cropOf({ x: 1900, y: -5, w: 10, h: 2000 }, meta)).toEqual({ x: 1856, y: 0, w: 64, h: 1080 });
+    expect(cropOf({ x: 0, y: 0, w: 1920, h: 1080 }, meta)).toBeNull();
+    expect(cropOf({ x: "a" }, meta)).toBeNull();
+    expect(areaOf(meta, null)).toEqual({ x: 0, y: 0, w: 1920, h: 1080 });
+    expect(projectOf({ crop: { x: 10, y: 10, w: 640, h: 360 } }, meta, null).crop).toEqual({ x: 10, y: 10, w: 640, h: 360 });
+  });
+  test("the camera stays inside it, wide on it outside the zooms", () => {
+    const a = { x: 400, y: 200, w: 800, h: 450 };
+    expect(camera(1, [], a.w, a.h, [], a.x, a.y)).toEqual({ z: 1, cx: 800, cy: 425 });
+    const k: Zoom = { id: 1, t0: 0, t1: 10, z: 2, cx: 0, cy: 0, follow: false, auto: false };
+    // a zoom looking outside: held at the crop's corner
+    expect(camera(5, [k], a.w, a.h, [], a.x, a.y)).toEqual({ z: 2, cx: 600, cy: 312.5 });
+    expect(clampCam({ z: 2, cx: 5000, cy: 5000 }, a.w, a.h, a.x, a.y)).toEqual({ z: 2, cx: 1000, cy: 537.5 });
+  });
+  test("auto-zoom hears only the clicks inside it", () => {
+    const l = log([[10_000, 100, 100, 0, 80], [30_000, 800, 400, 0, 80]]);
+    const z = planZooms(l, 800, 450, 60, 1.5, [], 400, 200);
+    expect(z.length).toBe(1);
+    expect(z[0].cx).toBe(800);
   });
 });
