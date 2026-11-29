@@ -130,7 +130,7 @@ fn recycle(path: &Path) -> Result<(), String> {
 /// The files a page may read from a recording's folder, with their type.
 pub fn mime_of(name: &str) -> Option<&'static str> {
     Some(match name {
-        "screen.mp4" => "video/mp4",
+        "screen.mp4" | "camera.mp4" => "video/mp4",
         "system.wav" | "mic.wav" => "audio/wav",
         "cursor.json" | "meta.json" | "project.json" => "application/json",
         "thumb.png" => "image/png",

@@ -27,8 +27,10 @@ makes no network requests.
   wallpaper), padding, corner radius and shadow; the frame cropped to the part that matters; the cursor's
   size and smoothing, click rings, a bounce on click, hiding it when it stands still; auto-zoom on clicks
   (made once, «Auto-zoom again» redoes it) and your own zooms on the timeline, each with its depth, its
-  centre or following the cursor, with motion blur while the camera moves; pieces cut out; 16:9, 9:16,
-  1:1, 4:3 or as recorded. Every change is saved by itself, and the look becomes the one new recordings start with.
+  centre or following the cursor, with motion blur while the camera moves; pieces cut out; pieces played
+  faster or slower (0.25× to 4×, the voice keeps its pitch); notes on the picture (a caption, an arrow,
+  a box) that stay on what they point at when the camera zooms; your webcam recorded beside the screen
+  and shown in a corner, round or square; 16:9, 9:16, 1:1, 4:3 or as recorded. Every change is saved by itself, and the look becomes the one new recordings start with.
 - **Export.** MP4 (H.264 and AAC; 720p, 1080p, 1440p or the recording's own size; 30 or 60 frames a
   second) or GIF (360p to 720p, 10 to 24 frames a second), faster than real time on the video card.
   The preview and the export use the same drawing, so the file is what you saw.
@@ -72,6 +74,7 @@ Windows 11) and a video card with DirectX 12 for the editor (WebGPU).
 | the editor | `Space` | play, pause |
 | the editor | `←` `→` (`Shift`: a second) | a frame back, forward |
 | the editor | `Z`, `X` | a zoom here, cut a second out here |
+| the editor | `S`, `N` | a 2× speed here, a note here |
 | the editor | `Del` | remove the chosen zoom or cut |
 | the editor | `Ctrl+Z`, `Ctrl+Y` | undo, redo |
 | the editor | `Ctrl+E` | export |

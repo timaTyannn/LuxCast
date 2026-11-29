@@ -6,7 +6,7 @@
  * makes the palette and the file).
  */
 import { invoke } from "@tauri-apps/api/core";
-import { areaOf, keptRanges, outDuration, outSize, toRecording } from "./model.ts";
+import { areaOf, keptRanges, outDuration, outSize, pieces, toRecording, toVideo } from "./model.ts";
 import type { Renderer } from "./render.ts";
 import { sceneAt, type Ctx } from "./scene.ts";
 
@@ -53,6 +53,101 @@ export function avcCodec(w: number, h: number, fps: number): string[] {
   return fit.length ? fit : ["avc1.640034"];
 }
 
+/**
+ * The camera's picture for the export: `camera.mp4` decoded forward only (the export's moments only
+ * grow), giving the frame shown at a moment: the last one that started by then.
+ */
+class CamStream {
+  private queue: VideoFrame[] = [];
+  private cur: VideoFrame | null = null;
+  private next = 0;
+  private flushed = false;
+  private wake: (() => void) | null = null;
+  private failed: unknown = null;
+  private win: { from: number; to: number; offsets: number[]; bytes: Uint8Array } | null = null;
+  private id: string;
+  private track: Track;
+  private decoder: VideoDecoder;
+  private constructor(id: string, track: Track, decoder: VideoDecoder) {
+    this.id = id;
+    this.track = track;
+    this.decoder = decoder;
+  }
+
+  static async open(id: string): Promise<CamStream | null> {
+    const track = await invoke<Track>("export_track", { id, camera: true }).catch(() => null);
+    if (!track || !track.samples.length) return null;
+    let me: CamStream | null = null;
+    const decoder = new VideoDecoder({
+      output: (f) => {
+        me!.queue.push(f);
+        me!.poke();
+      },
+      error: (e) => {
+        me!.failed ??= e;
+        me!.poke();
+      },
+    });
+    me = new CamStream(id, track, decoder);
+    decoder.addEventListener("dequeue", () => me!.poke());
+    decoder.configure({ codec: track.codec, codedWidth: track.width, codedHeight: track.height, description: new Uint8Array(track.avcc), hardwareAcceleration: "prefer-hardware" });
+    return me;
+  }
+
+  private poke(): void {
+    const w = this.wake;
+    this.wake = null;
+    w?.();
+  }
+
+  private async bytes(i: number): Promise<Uint8Array> {
+    if (!this.win || i < this.win.from || i >= this.win.to) {
+      const to = Math.min(this.track.samples.length, i + 90);
+      const buf = new Uint8Array(await invoke<ArrayBuffer>("export_samples", { id: this.id, from: i, to, camera: true }));
+      const offsets: number[] = [];
+      let o = 0;
+      for (let k = i; k < to; k++) {
+        offsets.push(o);
+        o += this.track.samples[k].size;
+      }
+      this.win = { from: i, to, offsets, bytes: buf };
+    }
+    const k = i - this.win.from;
+    return this.win.bytes.subarray(this.win.offsets[k], this.win.offsets[k] + this.track.samples[i].size);
+  }
+
+  /** The frame shown at `us` (camera time, µs), or none before its first. */
+  async at(us: number): Promise<VideoFrame | null> {
+    for (;;) {
+      if (this.failed) return this.cur;
+      // the frames that started by then: the last one is shown
+      while (this.queue.length && this.queue[0].timestamp <= us) {
+        this.cur?.close();
+        this.cur = this.queue.shift()!;
+      }
+      if (this.queue.length || this.flushed) return this.cur;
+      if (this.next < this.track.samples.length) {
+        while (this.next < this.track.samples.length && this.decoder.decodeQueueSize < 6) {
+          const s = this.track.samples[this.next];
+          this.decoder.decode(new EncodedVideoChunk({ type: s.key ? "key" : "delta", timestamp: s.pts_us, data: await this.bytes(this.next) }));
+          this.next += 1;
+        }
+        await new Promise<void>((res) => (this.wake = res));
+      } else {
+        await this.decoder.flush().catch((e: unknown) => (this.failed ??= e));
+        this.flushed = true;
+      }
+    }
+  }
+
+  close(): void {
+    this.cur?.close();
+    for (const f of this.queue) f.close();
+    this.queue = [];
+    if (this.decoder.state !== "closed") this.decoder.close();
+  }
+}
+
 /** Runs one export. `progress(0…1)`; `cancelled()` is asked between frames. */
 export async function runExport(r: Renderer, ctx: Ctx, id: string, choice: Choice, progress: (p: number) => void, cancelled: () => boolean): Promise<Done> {
   const { meta, project: p } = ctx;
@@ -60,11 +155,13 @@ export async function runExport(r: Renderer, ctx: Ctx, id: string, choice: Choic
   const [W, H] = outSize(p.look.aspect, choice.height, areaOf(meta, p.crop));
   const fps = choice.fps;
   const kept = keptRanges(p.cuts, dur);
-  const total = Math.max(1, Math.floor(outDuration(p.cuts, dur) * fps));
+  const total = Math.max(1, Math.floor(outDuration(p.cuts, dur, p.speeds) * fps));
+  // recording time of output frame `i` (the cuts left out, the speeds applied)
+  const recAt = (i: number): number => toRecording(i / fps, p.cuts, dur, p.speeds);
   const started = performance.now();
   const job = await invoke<{ job: string; path: string }>("export_begin", {
     id,
-    opts: { format: choice.format, w: W, h: H, fps, name: p.name, kept, system: p.volume.system, mic: p.volume.mic, loop: true },
+    opts: { format: choice.format, w: W, h: H, fps, name: p.name, kept: pieces(p.cuts, dur, p.speeds), system: p.volume.system, mic: p.volume.mic, loop: true },
   });
   let failed: unknown = null;
   // waits end on the codecs' own events, never on timers (a hidden or minimised window slows timers
@@ -78,8 +175,12 @@ export async function runExport(r: Renderer, ctx: Ctx, id: string, choice: Choic
   const waitWake = (): Promise<void> => new Promise((res) => (wake = res));
   const stats: Record<string, number> = { draw: 0, bitmap: 0, encode: 0, encodeWait: 0, decodeWait: 0, samples: 0, flush: 0, gif: 0, encodeFlush: 0, send: 0 };
   const tick = (key: string, t0: number): void => void (stats[key] += performance.now() - t0);
+  let cam: CamStream | null = null;
   try {
     const track = await invoke<Track>("export_track", { id });
+    // the camera's picture, when it was recorded and is shown
+    cam = meta.camera && p.look.camShow ? await CamStream.open(id) : null;
+    const camStart = (meta.camera_start_ms ?? 0) / 1000;
     const canvas = new OffscreenCanvas(W, H);
     const gpuCtx = r.attach(canvas);
     const gif = choice.format === "gif" ? new OffscreenCanvas(W, H).getContext("2d", { willReadFrequently: true }) : null;
@@ -155,9 +256,10 @@ export async function runExport(r: Renderer, ctx: Ctx, id: string, choice: Choic
     let n = 0;
     // draws output frame `n` (video time n / fps) from the decoded `frame`
     const emit = async (frame: VideoFrame): Promise<void> => {
-      const t = toRecording(n / fps, p.cuts, dur);
+      const t = recAt(n);
+      const camFrame = cam ? await cam.at(Math.max(0, (t - camStart) * 1e6)) : null;
       let t0 = performance.now();
-      r.draw(gpuCtx, frame, sceneAt(t, W, H, ctx, choice.fps));
+      r.draw(gpuCtx, frame, sceneAt(t, W, H, cam ? { ...ctx, camFrame: () => camFrame } : ctx, choice.fps));
       tick("draw", t0);
       t0 = performance.now();
       const bmp = canvas.transferToImageBitmap();
@@ -201,7 +303,7 @@ export async function runExport(r: Renderer, ctx: Ctx, id: string, choice: Choic
         }
       }
       // the output frames of this piece: until the video time where the next piece starts
-      const pieceEnd = Math.min(total, Math.floor((toVideoEnd(kept, a) + (b - a)) * fps + 1e-6));
+      const pieceEnd = Math.min(total, Math.floor(toVideo(b, p.cuts, dur, p.speeds) * fps + 1e-6));
       let prev: VideoFrame | null = null;
       let si = first;
       let flushed = false;
@@ -225,7 +327,7 @@ export async function runExport(r: Renderer, ctx: Ctx, id: string, choice: Choic
           worked = true;
           if (prev) {
             // the frames whose moment falls before this one's are drawn from the one before
-            while (n < pieceEnd && toRecording(n / fps, p.cuts, dur) * 1e6 < f.timestamp - 500) await emit(prev);
+            while (n < pieceEnd && recAt(n) * 1e6 < f.timestamp - 500) await emit(prev);
             prev.close();
           }
           prev = f;
@@ -242,6 +344,7 @@ export async function runExport(r: Renderer, ctx: Ctx, id: string, choice: Choic
       }
     }
     decoder.close();
+    cam?.close();
     if (encoder) {
       const t0 = performance.now();
       await encoder.flush();
@@ -257,17 +360,9 @@ export async function runExport(r: Renderer, ctx: Ctx, id: string, choice: Choic
     for (const k of Object.keys(stats)) stats[k] = Math.round(stats[k]);
     return { ...done, seconds: (performance.now() - started) / 1000, frames: n, stats };
   } catch (e) {
+    cam?.close();
     await invoke("export_cancel", { job: job.job }).catch(() => undefined);
     throw e;
   }
 }
 
-/** The video time where the kept piece starting at recording time `a` begins. */
-function toVideoEnd(kept: Array<[number, number]>, a: number): number {
-  let t = 0;
-  for (const [x, y] of kept) {
-    if (x >= a) return t;
-    t += y - x;
-  }
-  return t;
-}

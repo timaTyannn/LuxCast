@@ -22,6 +22,9 @@ export interface Meta {
   duration_ms: number;
   system_audio: boolean;
   mic: boolean;
+  /** The camera recorded beside it (`camera.mp4`), its picture starting at this recording time. */
+  camera?: boolean;
+  camera_start_ms?: number;
 }
 
 export interface CursorShape {
@@ -71,6 +74,43 @@ export interface Cut {
   t1: number;
 }
 
+/** A stretch of the recording played faster or slower (recording seconds). */
+export interface Speed {
+  id: number;
+  t0: number;
+  t1: number;
+  /** One of [`SPEEDS`]. */
+  rate: number;
+}
+
+export const SPEEDS = [0.25, 0.5, 0.75, 1.5, 2, 3, 4];
+
+export type NoteKind = "text" | "arrow" | "box";
+export const NOTE_COLORS = { paper: "#EDE8E1", apricot: "#E09D69", red: "#E2574C", ink: "#0B0B0B" } as const;
+export type NoteColor = keyof typeof NOTE_COLORS;
+
+/**
+ * A note on the picture for a while (recording seconds), placed in recording px so it stays on what it
+ * points at when the camera zooms: a text (centred on x, y), an arrow (from x, y to x2, y2) or a box
+ * (x, y to x2, y2).
+ */
+export interface Note {
+  id: number;
+  t0: number;
+  t1: number;
+  kind: NoteKind;
+  x: number;
+  y: number;
+  x2: number;
+  y2: number;
+  text: string;
+  color: NoteColor;
+  /** The text's height, recording px. */
+  size: number;
+}
+
+export type CamCorner = "tl" | "tr" | "bl" | "br";
+
 export type Aspect = "auto" | "16:9" | "9:16" | "1:1" | "4:3";
 
 /** A part of the recording, recording px: the crop, or all of it. */
@@ -104,6 +144,11 @@ export interface Look {
   aspect: Aspect;
   /** Motion blur while the camera moves: the shutter, a share of a frame (0 … 1; 0 is none). */
   motionBlur: number;
+  /** The camera (webcam) recorded with it: shown, in which corner, how big (a share of the frame's height), round or not. */
+  camShow: boolean;
+  camCorner: CamCorner;
+  camSize: number;
+  camRound: boolean;
 }
 
 export interface Project {
@@ -117,6 +162,8 @@ export interface Project {
   volume: { system: number; mic: number };
   /** The part of the recording kept (recording px), or none: all of it. */
   crop: Area | null;
+  speeds: Speed[];
+  notes: Note[];
 }
 
 export const DEFAULT_LOOK: Look = {
@@ -133,10 +180,14 @@ export const DEFAULT_LOOK: Look = {
   zoomDepth: 1.5,
   aspect: "auto",
   motionBlur: 0.5,
+  camShow: true,
+  camCorner: "br",
+  camSize: 0.26,
+  camRound: true,
 };
 
 /** The look's keys the settings keep as «the last style» (simple values only). */
-export const STYLE_KEYS: Array<keyof Look> = ["bg", "padding", "radius", "shadow", "cursorSize", "cursorSmooth", "cursorShow", "cursorHide", "clickRing", "clickBounce", "zoomDepth", "aspect", "motionBlur"];
+export const STYLE_KEYS: Array<keyof Look> = ["bg", "padding", "radius", "shadow", "cursorSize", "cursorSmooth", "cursorShow", "cursorHide", "clickRing", "clickBounce", "zoomDepth", "aspect", "motionBlur", "camShow", "camCorner", "camSize", "camRound"];
 
 const clamp = (v: number, a: number, b: number): number => Math.min(Math.max(v, a), b);
 const num = (v: unknown, d: number, a: number, b: number): number => (typeof v === "number" && Number.isFinite(v) ? clamp(v, a, b) : d);
@@ -162,7 +213,70 @@ export function lookOf(raw: unknown): Look {
     zoomDepth: num(r.zoomDepth, d.zoomDepth, 1.1, 3),
     aspect,
     motionBlur: num(r.motionBlur, d.motionBlur, 0, 1),
+    camShow: bool(r.camShow, d.camShow),
+    camCorner: (["tl", "tr", "bl", "br"] as CamCorner[]).includes(r.camCorner as CamCorner) ? (r.camCorner as CamCorner) : d.camCorner,
+    camSize: num(r.camSize, d.camSize, 0.12, 0.5),
+    camRound: bool(r.camRound, d.camRound),
   };
+}
+
+/** The nearest speed LuxCast offers. */
+export function speedOf(r: unknown): number {
+  const v = typeof r === "number" && Number.isFinite(r) ? r : 1;
+  return SPEEDS.reduce((a, b) => (Math.abs(b - v) < Math.abs(a - v) ? b : a));
+}
+
+/** Speeds sorted, inside the recording, none over another (a later one starts where the one before ends), at least 0.1 s. */
+export function normalizeSpeeds(sp: Speed[], dur: number): Speed[] {
+  const s = sp
+    .filter((x) => x && Number.isFinite(x.t0) && Number.isFinite(x.t1))
+    .map((x) => ({ id: x.id, t0: clamp(Math.min(x.t0, x.t1), 0, dur), t1: clamp(Math.max(x.t0, x.t1), 0, dur), rate: speedOf(x.rate) }))
+    .sort((a, b) => a.t0 - b.t0);
+  const out: Speed[] = [];
+  let end = 0;
+  for (const x of s) {
+    const t0 = Math.max(x.t0, end);
+    if (x.t1 - t0 >= 0.1) {
+      out.push({ ...x, t0 });
+      end = x.t1;
+    }
+  }
+  return out;
+}
+
+/** The speed at a recording moment. */
+export function rateAt(t: number, speeds: Speed[]): number {
+  return speeds.find((s) => t >= s.t0 && t < s.t1)?.rate ?? 1;
+}
+
+/** A note from anything, inside the recording; none when it cannot be one. */
+export function noteOf(raw: unknown, meta: { w: number; h: number }, dur: number): Note | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const t0 = num(r.t0, Number.NaN, 0, dur);
+  const t1 = num(r.t1, Number.NaN, 0, dur);
+  if (!(t1 - t0 >= 0.2)) return null;
+  const kind = (["text", "arrow", "box"] as NoteKind[]).includes(r.kind as NoteKind) ? (r.kind as NoteKind) : "text";
+  const color = (Object.keys(NOTE_COLORS) as NoteColor[]).includes(r.color as NoteColor) ? (r.color as NoteColor) : "paper";
+  return {
+    id: num(r.id, Date.now(), 0, Number.MAX_SAFE_INTEGER),
+    t0,
+    t1,
+    kind,
+    x: num(r.x, meta.w / 2, 0, meta.w),
+    y: num(r.y, meta.h / 2, 0, meta.h),
+    x2: num(r.x2, meta.w / 2, 0, meta.w),
+    y2: num(r.y2, meta.h / 2, 0, meta.h),
+    text: typeof r.text === "string" ? r.text.slice(0, 200) : "",
+    color,
+    size: num(r.size, Math.round(meta.h * 0.035), 8, 400),
+  };
+}
+
+/** How a note shows at `t`: 0 … 1 (it fades in and out over 0.2 s). */
+export function noteAlpha(n: Note, t: number): number {
+  if (t < n.t0 || t > n.t1) return 0;
+  return Math.min(1, (t - n.t0) / 0.2, (n.t1 - t) / 0.2);
 }
 
 /** What the editor shows of the recording: the crop, else all of it. */
@@ -215,6 +329,8 @@ export function projectOf(raw: unknown, meta: Meta, style: unknown): Project {
     autoDone: !!r?.autoDone,
     volume: { system: num(vol.system, 1, 0, 2), mic: num(vol.mic, 1, 0, 2) },
     crop: cropOf(r?.crop, meta),
+    speeds: Array.isArray(r?.speeds) ? normalizeSpeeds(r!.speeds as Speed[], dur) : [],
+    notes: Array.isArray(r?.notes) ? (r!.notes as unknown[]).map((n) => noteOf(n, meta, dur)).filter((n): n is Note => !!n) : [],
   };
 }
 
@@ -247,29 +363,48 @@ export function keptRanges(cuts: Cut[], dur: number): Array<[number, number]> {
   return out.filter(([a, b]) => b - a > 1e-6);
 }
 
-/** The video's length with the cuts left out. */
-export function outDuration(cuts: Cut[], dur: number): number {
-  return keptRanges(cuts, dur).reduce((s, [a, b]) => s + (b - a), 0);
+/** What the video is made of: the kept pieces, split where the speed changes: [start, end, rate], recording seconds. */
+export function pieces(cuts: Cut[], dur: number, speeds: Speed[] = []): Array<[number, number, number]> {
+  const sp = normalizeSpeeds(speeds, dur);
+  const out: Array<[number, number, number]> = [];
+  for (const [a, b] of keptRanges(cuts, dur)) {
+    let at = a;
+    for (const s of sp) {
+      if (s.t1 <= at || s.t0 >= b) continue;
+      if (s.t0 > at) out.push([at, s.t0, 1]);
+      const x1 = Math.min(b, s.t1);
+      out.push([Math.max(at, s.t0), x1, s.rate]);
+      at = x1;
+    }
+    if (b > at) out.push([at, b, 1]);
+  }
+  return out.filter(([x, y]) => y - x > 1e-6);
+}
+
+/** The video's length with the cuts left out and the speeds applied. */
+export function outDuration(cuts: Cut[], dur: number, speeds: Speed[] = []): number {
+  return pieces(cuts, dur, speeds).reduce((s, [a, b, r]) => s + (b - a) / r, 0);
 }
 
 /** Video time → recording time. */
-export function toRecording(t: number, cuts: Cut[], dur: number): number {
+export function toRecording(t: number, cuts: Cut[], dur: number, speeds: Speed[] = []): number {
   let left = Math.max(0, t);
-  const ranges = keptRanges(cuts, dur);
-  for (const [a, b] of ranges) {
-    if (left <= b - a) return a + left;
-    left -= b - a;
+  const ps = pieces(cuts, dur, speeds);
+  for (const [a, b, r] of ps) {
+    const len = (b - a) / r;
+    if (left <= len) return a + left * r;
+    left -= len;
   }
-  return ranges.length ? ranges[ranges.length - 1][1] : 0;
+  return ps.length ? ps[ps.length - 1][1] : 0;
 }
 
 /** Recording time → video time (a moment inside a cut lands where the cut ends). */
-export function toVideo(t: number, cuts: Cut[], dur: number): number {
+export function toVideo(t: number, cuts: Cut[], dur: number, speeds: Speed[] = []): number {
   let out = 0;
-  for (const [a, b] of keptRanges(cuts, dur)) {
+  for (const [a, b, r] of pieces(cuts, dur, speeds)) {
     if (t < a) return out;
-    if (t <= b) return out + (t - a);
-    out += b - a;
+    if (t <= b) return out + (t - a) / r;
+    out += (b - a) / r;
   }
   return out;
 }

@@ -69,6 +69,7 @@ struct Target {
     hwnd: Option<isize>,
     system_audio: bool,
     mic: Option<String>,
+    camera: Option<String>,
 }
 
 /// The recording going, if any, and the picker's state.
@@ -299,7 +300,7 @@ pub fn start<R: Runtime>(app: &AppHandle<R>, mode: &str, rect: Option<[i32; 4]>,
         patch["last_rect"] = serde_json::json!([m.left + x, m.top + y, w, h]);
     }
     crate::change(app, &patch)?;
-    let target = Target { mode: mode.into(), monitor: m, rect, hwnd, system_audio, mic: mic.then(|| s.mic_device.clone()) };
+    let target = Target { mode: mode.into(), monitor: m, rect, hwnd, system_audio, mic: mic.then(|| s.mic_device.clone()), camera: s.camera.then(|| s.camera_device.clone()) };
     if let Ok(mut t) = rec.target.lock() {
         *t = Some(target);
     }
@@ -378,7 +379,7 @@ fn begin<R: Runtime>(app: &AppHandle<R>, t: &Target) -> Result<(), String> {
         }
     }
     let name = format!("{} {}", crate::i18n::t("Запись", "Recording"), stamp());
-    let req = Request { id: id.clone(), name, dir: dir.clone(), kind: t.mode.clone(), source, origin, fps: s.fps, system_audio: t.system_audio, mic: t.mic.clone() };
+    let req = Request { id: id.clone(), name, dir: dir.clone(), kind: t.mode.clone(), source, origin, fps: s.fps, system_audio: t.system_audio, mic: t.mic.clone(), camera: t.camera.clone() };
     let handle = app.clone();
     let recorder = Recorder::start(req, move |status| {
         let mut st = handle.state::<Recording>().state();

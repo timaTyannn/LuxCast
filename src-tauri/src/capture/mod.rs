@@ -8,6 +8,7 @@
 //! - `meta.json`: what the recording is (size, length, sound, encoder).
 
 pub mod audio;
+pub mod camera;
 pub mod clock;
 pub mod cursor;
 #[cfg(windows)]
@@ -47,6 +48,9 @@ pub struct Meta {
     pub duration_ms: u64,
     pub system_audio: bool,
     pub mic: bool,
+    /// The camera recorded beside it (`camera.mp4`), and the recording time its picture starts at.
+    pub camera: bool,
+    pub camera_start_ms: f64,
     pub encoder: String,
     pub hardware: bool,
     pub frames: u64,
@@ -69,6 +73,8 @@ pub struct Request {
     pub system_audio: bool,
     /// The microphone (an endpoint id, empty = the default one), or none.
     pub mic: Option<String>,
+    /// The camera (a device id, empty = the first one), or none.
+    pub camera: Option<String>,
 }
 
 /// What a recording tells the app while it goes.
@@ -92,7 +98,7 @@ mod imp {
     use std::time::{Duration, Instant};
 
     use super::clock::{RecClock, qpc};
-    use super::{Meta, Request, Status, audio, cursor, video};
+    use super::{Meta, Request, Status, audio, camera, cursor, video};
 
     pub struct Recorder {
         req: Request,
@@ -103,6 +109,7 @@ mod imp {
         video: Option<JoinHandle<video::Summary>>,
         sounds: Vec<(&'static str, JoinHandle<Result<u64, String>>)>,
         cursor: Option<JoinHandle<cursor::Log>>,
+        camera: Option<JoinHandle<Result<camera::Summary, String>>>,
     }
 
     impl Recorder {
@@ -142,6 +149,22 @@ mod imp {
             if let Some(mic) = req.mic.clone() {
                 sound("mic", false, mic);
             }
+            // the camera: it takes a moment to open too; its frames count from the screen's first one
+            let camera = req.camera.clone().and_then(|device| {
+                let (clock, stop, path, status) = (Arc::clone(&clock), Arc::clone(&stop), req.dir.join("camera.mp4"), Arc::clone(&on_status));
+                std::thread::Builder::new()
+                    .name("luxcast-camera".into())
+                    .spawn(move || {
+                        let r = camera::run(&path, &device, &clock, &stop);
+                        if let Err(err) = &r {
+                            log::warn!("camera: {err}");
+                            let _ = std::fs::remove_file(&path);
+                            status(Status::Warn(crate::i18n::t("Камера не открылась, записываю без неё", "The camera did not open; recording without it").into()));
+                        }
+                        r
+                    })
+                    .ok()
+            });
             // the picture
             let (tx, rx) = channel::<video::Event>();
             let opts = video::Options { source: req.source, fps: req.fps, out: req.dir.join("screen.mp4"), thumb: req.dir.join("thumb.png") };
@@ -163,7 +186,7 @@ mod imp {
                     })
                 })
                 .map_err(|e| e.to_string())?;
-            let mut rec = Recorder { req, clock, stop, created, size: (0, 0), video: Some(video), sounds, cursor: None };
+            let mut rec = Recorder { req, clock, stop, created, size: (0, 0), video: Some(video), sounds, cursor: None, camera };
             let deadline = Instant::now() + Duration::from_secs(6);
             match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                 Ok(video::Event::Started { w, h, scale, encoder, hardware }) => {
@@ -220,6 +243,9 @@ mod imp {
             if let Some(c) = self.cursor.take() {
                 let _ = c.join();
             }
+            if let Some(c) = self.camera.take() {
+                let _ = c.join();
+            }
             let _ = std::fs::remove_dir_all(&self.req.dir);
         }
 
@@ -242,6 +268,14 @@ mod imp {
                 let text = serde_json::to_string(&log).map_err(|e| e.to_string())?;
                 std::fs::write(self.req.dir.join("cursor.json"), text).map_err(|e| e.to_string())?;
             }
+            let cam = match self.camera.take().map(|c| c.join()) {
+                Some(Ok(Ok(s))) if s.frames > 0 => Some(s),
+                Some(_) => {
+                    let _ = std::fs::remove_file(self.req.dir.join("camera.mp4"));
+                    None
+                }
+                None => None,
+            };
             if summary.frames == 0 {
                 return Err(crate::i18n::t("Запись пустая", "The recording is empty").into());
             }
@@ -256,6 +290,8 @@ mod imp {
                 duration_ms: duration_ms.max(summary.frames * 1000 / u64::from(self.req.fps.max(1))),
                 system_audio: sound.0,
                 mic: sound.1,
+                camera: cam.is_some(),
+                camera_start_ms: cam.as_ref().map_or(0.0, |c| c.start_us as f64 / 1000.0),
                 encoder: summary.encoder,
                 hardware: summary.hardware,
                 frames: summary.frames,
@@ -339,7 +375,7 @@ mod real {
         let _ = crate::i18n::current();
         let dir = std::env::temp_dir().join(format!("luxcast-real-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let req = Request { id: "test".into(), name: "test".into(), dir: dir.clone(), kind: kind.into(), source, origin: (0, 0), fps: 60, system_audio: true, mic: None };
+        let req = Request { id: "test".into(), name: "test".into(), dir: dir.clone(), kind: kind.into(), source, origin: (0, 0), fps: 60, system_audio: true, mic: None, camera: None };
         let warnings = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let w2 = std::sync::Arc::clone(&warnings);
         let started = std::time::Instant::now();

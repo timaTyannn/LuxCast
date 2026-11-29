@@ -30,6 +30,16 @@ export async function run(what: string, id: string | null): Promise<void> {
       o.ctx.project.look.aspect = "auto";
       o.ctx.project.crop = { x: 100, y: 50, w: 640, h: 360 };
       report.crop = await runExport(r, o.ctx, o.info.id, { format: "mp4", height: 720, fps: 60 }, () => undefined, () => false);
+      // a second at 2× and three notes over the whole picture, the camera in its corner when there is one
+      o.ctx.project.crop = null;
+      o.ctx.project.speeds = [{ id: 1, t0: 1, t1: 3, rate: 2 }];
+      const m = o.info.meta;
+      o.ctx.project.notes = [
+        { id: 1, t0: 0.2, t1: 3.5, kind: "text", x: m.w * 0.5, y: m.h * 0.2, x2: 0, y2: 0, text: "Проверка", color: "paper", size: Math.round(m.h * 0.05) },
+        { id: 2, t0: 0.2, t1: 3.5, kind: "arrow", x: m.w * 0.2, y: m.h * 0.8, x2: m.w * 0.45, y2: m.h * 0.55, text: "", color: "apricot", size: Math.round(m.h * 0.05) },
+        { id: 3, t0: 0.2, t1: 3.5, kind: "box", x: m.w * 0.6, y: m.h * 0.5, x2: m.w * 0.9, y2: m.h * 0.85, text: "", color: "red", size: Math.round(m.h * 0.05) },
+      ];
+      report.fx = await runExport(r, o.ctx, o.info.id, { format: "mp4", height: 720, fps: 30 }, () => undefined, () => false);
     } catch (e) {
       report.error = String(e instanceof Error ? `${e.name}: ${e.message}` : e);
     }

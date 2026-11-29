@@ -47,6 +47,8 @@ export interface Scene {
   cropBefore: { x: number; y: number; w: number; h: number };
   blurSteps: number;
   sprites: Sprite[];
+  /** Drawn with Canvas 2D over everything (the notes, the camera), W × H; none when nothing is there. */
+  layer: ((g: OffscreenCanvasRenderingContext2D) => void) | null;
 }
 
 const MAIN = /* wgsl */ `
@@ -220,6 +222,10 @@ export class Renderer {
   private inst: GPUBuffer;
   private atlas: GPUTexture;
   private bgTex: GPUTexture;
+  /** The 2D layer (scene.layer): its canvas, its texture, its one sprite. */
+  private layerCanvas: OffscreenCanvas | null = null;
+  private layerTex: GPUTexture | null = null;
+  private layerInst: GPUBuffer;
 
   private constructor(p: Parts) {
     this.device = p.device;
@@ -232,6 +238,27 @@ export class Renderer {
     this.inst = p.inst;
     this.atlas = p.atlas;
     this.bgTex = p.bgTex;
+    this.layerInst = p.device.createBuffer({ size: 48, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+  }
+
+  /** The 2D layer drawn and copied to its texture (made again when the size changes). */
+  private paintLayer(sc: Scene): GPUTexture | null {
+    if (!sc.layer) return null;
+    const W = Math.max(1, Math.round(sc.W));
+    const H = Math.max(1, Math.round(sc.H));
+    if (!this.layerCanvas || this.layerCanvas.width !== W || this.layerCanvas.height !== H) {
+      this.layerCanvas = new OffscreenCanvas(W, H);
+      this.layerTex?.destroy();
+      this.layerTex = this.device.createTexture({ size: [W, H], format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
+    }
+    const g = this.layerCanvas.getContext("2d");
+    if (!g || !this.layerTex) return null;
+    g.clearRect(0, 0, W, H);
+    g.save();
+    sc.layer(g);
+    g.restore();
+    this.device.queue.copyExternalImageToTexture({ source: this.layerCanvas }, { texture: this.layerTex, premultipliedAlpha: false }, [W, H]);
+    return this.layerTex;
   }
 
   /** The GPU, or null when WebGPU is not here (an old video card or driver). */
@@ -337,6 +364,8 @@ export class Renderer {
         { binding: 3, resource: ext },
       ],
     });
+    const layerTex = this.paintLayer(sc);
+    d.queue.writeBuffer(this.subo, 0, new Float32Array([sc.W, sc.H, 0, 0]));
     const enc = d.createCommandEncoder();
     const pass = enc.beginRenderPass({ colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 1 } }] });
     pass.setPipeline(this.main);
@@ -349,7 +378,6 @@ export class Renderer {
         data.set([sp.x, sp.y, sp.w, sp.h, ...(sp.uv ?? [0, 0, 0, 0]), sp.alpha, sp.ring ? 1 : 0, 0, 0], i * 12);
       });
       d.queue.writeBuffer(this.inst, 0, data);
-      d.queue.writeBuffer(this.subo, 0, new Float32Array([sc.W, sc.H, 0, 0]));
       const sg = d.createBindGroup({
         layout: this.sprites.getBindGroupLayout(0),
         entries: [
@@ -362,6 +390,22 @@ export class Renderer {
       pass.setBindGroup(0, sg);
       pass.setVertexBuffer(0, this.inst);
       pass.draw(6, n);
+    }
+    if (layerTex) {
+      // the layer: one sprite over the whole frame
+      d.queue.writeBuffer(this.layerInst, 0, new Float32Array([0, 0, sc.W, sc.H, 0, 0, 1, 1, 1, 0, 0, 0]));
+      const lg = d.createBindGroup({
+        layout: this.sprites.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.subo } },
+          { binding: 1, resource: this.sampler },
+          { binding: 2, resource: layerTex.createView() },
+        ],
+      });
+      pass.setPipeline(this.sprites);
+      pass.setBindGroup(0, lg);
+      pass.setVertexBuffer(0, this.layerInst);
+      pass.draw(6, 1);
     }
     pass.end();
     d.queue.submit([enc.finish()]);

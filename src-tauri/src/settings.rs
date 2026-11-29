@@ -31,6 +31,10 @@ pub struct Settings {
     pub mic: bool,
     /// Which microphone (a Windows endpoint id); empty = the default one.
     pub mic_device: String,
+    /// The camera (webcam), into the recording beside the screen.
+    pub camera: bool,
+    /// Which camera (a device id); empty = the first one.
+    pub camera_device: String,
     /// Frames per second: 30 | 60.
     pub fps: u32,
     /// The 3-2-1 before the recording starts.
@@ -58,6 +62,8 @@ impl Default for Settings {
             system_audio: true,
             mic: false,
             mic_device: String::new(),
+            camera: false,
+            camera_device: String::new(),
             fps: 60,
             countdown: true,
             last_rect: None,
@@ -111,6 +117,7 @@ pub fn sanitize(mut s: Settings) -> Settings {
     }
     s.out_dir = s.out_dir.trim().to_owned();
     s.mic_device = s.mic_device.trim().to_owned();
+    s.camera_device = s.camera_device.trim().to_owned();
     s.key_record = normalize_key(&s.key_record).unwrap_or_default();
     s.key_open = normalize_key(&s.key_open).unwrap_or_default();
     if !s.key_open.is_empty() && s.key_open == s.key_record {

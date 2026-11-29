@@ -25,6 +25,7 @@ mod paths;
 mod record;
 mod selftest;
 mod settings;
+mod stretch;
 mod tray;
 mod win;
 
@@ -82,6 +83,7 @@ fn main() {
             settings_pick_folder,
             settings_keys_pause,
             mics_list,
+            cameras_list,
             apps_running,
             apps_pick,
             reveal_path,
@@ -403,6 +405,12 @@ async fn mics_list() -> Vec<capture::audio::Device> {
     tauri::async_runtime::spawn_blocking(capture::audio::microphones).await.unwrap_or_default()
 }
 
+/// The cameras for «Camera» (listing turns none on).
+#[tauri::command]
+async fn cameras_list() -> Vec<capture::camera::Device> {
+    tauri::async_runtime::spawn_blocking(capture::camera::list).await.unwrap_or_default()
+}
+
 /// «Programs → Add»: the programs with a window open now.
 #[tauri::command]
 async fn apps_running() -> Vec<apps::Running> {
@@ -620,35 +628,42 @@ async fn editor_hub(app: AppHandle) {
 // ---------------------------------------------------------------- commands: the export
 
 /// The recording's H.264 track (read once, kept for the samples' requests).
-fn track_of(id: &str) -> Result<std::sync::Arc<demux::Track>, String> {
-    static CACHE: std::sync::Mutex<Option<(String, std::sync::Arc<demux::Track>)>> = std::sync::Mutex::new(None);
+/// The recording's picture, or its camera's (`camera.mp4`).
+fn media_file(camera: Option<bool>) -> &'static str {
+    if camera == Some(true) { "camera.mp4" } else { "screen.mp4" }
+}
+
+fn track_of(id: &str, file: &str) -> Result<std::sync::Arc<demux::Track>, String> {
+    static CACHE: std::sync::Mutex<Vec<(String, std::sync::Arc<demux::Track>)>> = std::sync::Mutex::new(Vec::new());
+    let key = format!("{id}/{file}");
     if let Ok(c) = CACHE.lock()
-        && let Some((cid, t)) = c.as_ref()
-        && cid == id
+        && let Some((_, t)) = c.iter().find(|(k, _)| *k == key)
     {
         return Ok(std::sync::Arc::clone(t));
     }
     let dir = library::dir_of(&paths::recordings_dir(), id).ok_or("no recording")?;
-    let t = std::sync::Arc::new(demux::read(&dir.join("screen.mp4"))?);
+    let t = std::sync::Arc::new(demux::read(&dir.join(file))?);
     if let Ok(mut c) = CACHE.lock() {
-        *c = Some((id.to_owned(), std::sync::Arc::clone(&t)));
+        c.retain(|(k, _)| k.starts_with(&format!("{id}/")));
+        c.push((key, std::sync::Arc::clone(&t)));
     }
     Ok(t)
 }
 
 #[tauri::command]
-async fn export_track(id: String) -> Result<std::sync::Arc<demux::Track>, String> {
-    tauri::async_runtime::spawn_blocking(move || track_of(&id)).await.map_err(|e| e.to_string())?
+async fn export_track(id: String, camera: Option<bool>) -> Result<std::sync::Arc<demux::Track>, String> {
+    tauri::async_runtime::spawn_blocking(move || track_of(&id, media_file(camera))).await.map_err(|e| e.to_string())?
 }
 
 /// The bytes of samples `[from, to)`, back to back (a binary answer, not JSON).
 #[tauri::command]
-async fn export_samples(id: String, from: usize, to: usize) -> Result<tauri::ipc::Response, String> {
+async fn export_samples(id: String, from: usize, to: usize, camera: Option<bool>) -> Result<tauri::ipc::Response, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let t = track_of(&id)?;
+        let file = media_file(camera);
+        let t = track_of(&id, file)?;
         let dir = library::dir_of(&paths::recordings_dir(), &id).ok_or("no recording")?;
         let (a, b) = (from.min(t.samples.len()), to.min(t.samples.len()));
-        demux::sample_bytes(&dir.join("screen.mp4"), &t.samples[a..b.max(a)]).map(tauri::ipc::Response::new)
+        demux::sample_bytes(&dir.join(file), &t.samples[a..b.max(a)]).map(tauri::ipc::Response::new)
     })
     .await
     .map_err(|e| e.to_string())?

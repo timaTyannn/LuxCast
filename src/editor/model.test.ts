@@ -1,6 +1,6 @@
 /** The editor's model (`bun test`). */
 import { describe, expect, test } from "bun:test";
-import { areaOf, bounce, camera, clampCam, cropOf, cutAt, DEFAULT_LOOK, followCentres, frameRect, idleFade, keptRanges, lookOf, mix, normalizeCuts, outDuration, outSize, panEase, pathAt, planZooms, projectOf, rampOf, shapeAt, smoothPath, spring, styleOf, toRecording, toVideo, zoomEase, type CursorLog, type Meta, type Zoom } from "./model.ts";
+import { areaOf, bounce, camera, clampCam, cropOf, cutAt, noteAlpha, noteOf, normalizeSpeeds, pieces, rateAt, speedOf, DEFAULT_LOOK, followCentres, frameRect, idleFade, keptRanges, lookOf, mix, normalizeCuts, outDuration, outSize, panEase, pathAt, planZooms, projectOf, rampOf, shapeAt, smoothPath, spring, styleOf, toRecording, toVideo, zoomEase, type CursorLog, type Meta, type Zoom } from "./model.ts";
 
 const meta: Meta = { id: "1", name: "Запись", created: 0, source: "area", w: 1920, h: 1080, fps: 60, duration_ms: 60_000, system_audio: true, mic: false };
 const log = (clicks: CursorLog["clicks"], moves: CursorLog["moves"] = []): CursorLog => ({ version: 1, w: 1920, h: 1080, moves, clicks, shapes: [[0, 0], [5000, -1], [6000, 1]], kinds: [] });
@@ -154,7 +154,7 @@ describe("the project", () => {
     const l = lookOf({ bg: "image:bg-1.png", padding: 5, aspect: "21:9", cursorShow: "yes" });
     expect([l.bg, l.padding, l.aspect, l.cursorShow]).toEqual(["image:bg-1.png", 0.2, "auto", true]);
     expect(lookOf({ bg: "image:../x" }).bg).toBe(DEFAULT_LOOK.bg);
-    expect(Object.keys(styleOf(DEFAULT_LOOK)).length).toBe(13);
+    expect(Object.keys(styleOf(DEFAULT_LOOK)).length).toBe(17);
   });
   test("a saved project is read back inside the recording", () => {
     const p = projectOf({ name: " Демо ", zooms: [{ id: 1, t0: 1, t1: 99, z: 9, cx: 5000, cy: 10, follow: 1 }, { t0: 5, t1: 5.1 }], cuts: [{ id: 1, t0: 0, t1: 2 }], volume: { system: 3 } }, meta, { radius: 20 });
@@ -200,5 +200,38 @@ describe("the crop", () => {
     const z = planZooms(l, 800, 450, 60, 1.5, [], 400, 200);
     expect(z.length).toBe(1);
     expect(z[0].cx).toBe(800);
+  });
+});
+
+describe("speed", () => {
+  test("pieces: kept ranges split where the speed changes", () => {
+    const speeds = [{ id: 1, t0: 10, t1: 20, rate: 2 }];
+    expect(pieces([{ id: 1, t0: 15, t1: 16 }], 60, speeds)).toEqual([[0, 10, 1], [10, 15, 2], [16, 20, 2], [20, 60, 1]]);
+    expect(outDuration([], 60, speeds)).toBe(55);
+    // video ↔ recording through a 2× piece
+    expect(toRecording(12, [], 60, speeds)).toBe(14);
+    expect(toVideo(14, [], 60, speeds)).toBe(12);
+    expect(toVideo(30, [], 60, speeds)).toBe(25);
+    expect(rateAt(15, speeds)).toBe(2);
+    expect(rateAt(25, speeds)).toBe(1);
+  });
+  test("speeds are kept apart, inside, at speeds LuxCast offers", () => {
+    const s = normalizeSpeeds([{ id: 1, t0: 5, t1: 15, rate: 2.2 }, { id: 2, t0: 10, t1: 20, rate: 0.3 }, { id: 3, t0: 50, t1: 99, rate: 4 }, { id: 4, t0: 1, t1: 1.05, rate: 2 }], 60);
+    expect(s).toEqual([{ id: 1, t0: 5, t1: 15, rate: 2 }, { id: 2, t0: 15, t1: 20, rate: 0.25 }, { id: 3, t0: 50, t1: 60, rate: 4 }]);
+    expect(speedOf("x")).toBe(0.75);
+    expect(projectOf({ speeds: [{ id: 1, t0: 1, t1: 2, rate: 3 }] }, meta, null).speeds).toEqual([{ id: 1, t0: 1, t1: 2, rate: 3 }]);
+  });
+});
+
+describe("notes", () => {
+  test("are read safely and fade in and out", () => {
+    const n = noteOf({ id: 7, t0: 1, t1: 3, kind: "arrow", x: -5, y: 50, x2: 9999, y2: 60, color: "red", text: 5 }, meta, 60)!;
+    expect([n.kind, n.x, n.x2, n.color, n.text]).toEqual(["arrow", 0, 1920, "red", ""]);
+    expect(noteOf({ t0: 2, t1: 2.1 }, meta, 60)).toBeNull();
+    expect(noteOf({ t0: 2, t1: 4, kind: "blob", color: "pink" }, meta, 60)!.kind).toBe("text");
+    expect(noteAlpha(n, 0.5)).toBe(0);
+    expect(noteAlpha(n, 1.1)).toBeCloseTo(0.5);
+    expect(noteAlpha(n, 2)).toBe(1);
+    expect(projectOf({ notes: [{ t0: 1, t1: 2 }, null] }, meta, null).notes.length).toBe(1);
   });
 });

@@ -9,6 +9,7 @@ const COMMANDS: &[&str] = &[
     "settings_pick_folder",
     "settings_keys_pause",
     "mics_list",
+    "cameras_list",
     "apps_running",
     "apps_pick",
     "reveal_path",

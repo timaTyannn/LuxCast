@@ -15,7 +15,7 @@ import { setLang, t, size as fmtSize } from "../common/i18n.ts";
 import { svg } from "../common/icons.ts";
 import { runExport, type Choice } from "./exporter.ts";
 import { background, bgUrl, call as invoke, COLORS, demo, fileUrl, GRADIENTS, MESHES, meshCss, open, prepare, type Opened } from "./load.ts";
-import { areaOf, camera, cropOf, cutAt, keptRanges, normalizeCuts, outDuration, outSize, pathAt, planZooms, smoothPath, styleOf, toRecording, toVideo, ZOOM_DEPTHS, type Area, type Aspect, type Cut, type Project, type Zoom } from "./model.ts";
+import { areaOf, camera, cropOf, cutAt, keptRanges, NOTE_COLORS, normalizeCuts, normalizeSpeeds, outDuration, outSize, pathAt, planZooms, rateAt, smoothPath, SPEEDS, styleOf, toRecording, toVideo, ZOOM_DEPTHS, type Area, type Aspect, type Cut, type Note, type NoteColor, type NoteKind, type Project, type Speed, type Zoom } from "./model.ts";
 import { Renderer } from "./render.ts";
 import { sceneAt } from "./scene.ts";
 
@@ -26,7 +26,11 @@ let r: Renderer | null = null;
 let o: Opened | null = null;
 let viewCtx: GPUCanvasContext | null = null;
 let dur = 0;
-let sel: { kind: "zoom" | "cut"; id: number } | null = null;
+type Kind = "zoom" | "cut" | "speed" | "note";
+type Item = Zoom | Cut | Speed | Note;
+let sel: { kind: Kind; id: number } | null = null;
+/** A note being placed on the preview (a press: a text's centre; a drag: an arrow or a box). */
+let placing: Note | null = null;
 let picking = false;
 const undoStack: string[] = [];
 const redoStack: string[] = [];
@@ -47,6 +51,14 @@ video.preload = "auto";
 video.muted = true;
 video.playsInline = true;
 const sounds: Record<"system" | "mic", HTMLAudioElement | null> = { system: null, mic: null };
+/** The camera's picture (`camera.mp4`), kept with the recording's; its time = recording time − camStart. */
+const camVideo = document.createElement("video");
+camVideo.crossOrigin = "anonymous";
+camVideo.preload = "auto";
+camVideo.muted = true;
+camVideo.playsInline = true;
+let camStart = 0;
+const hasCam = (): boolean => !!o?.info.meta.camera;
 
 const $ = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", html = ""): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
@@ -104,6 +116,7 @@ async function boot(): Promise<void> {
     if (popExport.classList.contains("on") && !popExport.contains(target) && !target.closest?.(".ed-export") && !exporting) popExport.classList.remove("on");
   });
   view.addEventListener("pointerdown", pickCentre);
+  view.addEventListener("pointerdown", placeNote);
   // a press on the title bar: logged with the windows' state (to find what keeps it from moving)
   head.addEventListener(
     "pointerdown",
@@ -114,6 +127,8 @@ async function boot(): Promise<void> {
     { capture: true },
   );
   video.addEventListener("seeked", paintAll);
+  camVideo.addEventListener("seeked", () => paint());
+  camVideo.addEventListener("loadeddata", () => paint());
   video.addEventListener("pause", () => {
     buildTransport();
     syncSounds(false);
@@ -152,6 +167,14 @@ async function load(id: string | null): Promise<void> {
     if (sounds[k]) sounds[k]!.crossOrigin = "anonymous";
   }
   setVolumes();
+  camStart = (o.info.meta.camera_start_ms ?? 0) / 1000;
+  if (o.info.meta.camera) {
+    camVideo.src = fileUrl(rid, "camera.mp4");
+    o.ctx.camFrame = () => (camVideo.readyState >= 2 ? camVideo : null);
+  } else {
+    camVideo.removeAttribute("src");
+    camVideo.load();
+  }
   await new Promise<void>((res) => {
     video.onloadeddata = () => res();
     video.onerror = () => res();
@@ -493,6 +516,69 @@ function replanZooms(): number {
   return planned.length;
 }
 
+/** Frame px of the preview → recording px, through the camera at this moment. */
+function toRec(clientX: number, clientY: number): [number, number] {
+  const vr = view.getBoundingClientRect();
+  const dpr = view.width / vr.width;
+  const sc = sceneAt(video.currentTime, view.width, view.height, o!.ctx);
+  const fx = ((clientX - vr.left) * dpr - sc.frame.x) / sc.frame.w;
+  const fy = ((clientY - vr.top) * dpr - sc.frame.y) / sc.frame.h;
+  const m = o!.info.meta;
+  return [Math.round(Math.min(m.w, Math.max(0, (sc.crop.x + fx * sc.crop.w) * m.w))), Math.round(Math.min(m.h, Math.max(0, (sc.crop.y + fy * sc.crop.h) * m.h)))];
+}
+
+/** «Place on the preview»: a press puts a text there; for an arrow or a box, a drag from start to end. */
+function placeNote(e: PointerEvent): void {
+  if (!placing || !o || e.button !== 0) return;
+  e.preventDefault();
+  const n = placing;
+  snapshot();
+  const [x, y] = toRec(e.clientX, e.clientY);
+  n.x = x;
+  n.y = y;
+  if (n.kind !== "text") {
+    n.x2 = x;
+    n.y2 = y;
+  }
+  paint();
+  const mv = (ev: PointerEvent): void => {
+    const [x2, y2] = toRec(ev.clientX, ev.clientY);
+    if (n.kind === "text") {
+      n.x = x2;
+      n.y = y2;
+    } else {
+      n.x2 = x2;
+      n.y2 = y2;
+    }
+    paint();
+  };
+  const upf = (): void => {
+    window.removeEventListener("pointermove", mv);
+    window.removeEventListener("pointerup", upf);
+    // a press without a drag for an arrow or a box: a default size around the point
+    if (n.kind !== "text" && Math.hypot(n.x2 - n.x, n.y2 - n.y) < 8) {
+      const s = o!.info.meta.h * 0.08;
+      if (n.kind === "arrow") {
+        n.x = Math.max(0, x - 2.2 * s);
+        n.y = Math.max(0, y - 1.4 * s);
+        n.x2 = x;
+        n.y2 = y;
+      } else {
+        n.x = Math.max(0, x - 1.6 * s);
+        n.y = Math.max(0, y - s);
+        n.x2 = x + 1.6 * s;
+        n.y2 = y + s;
+      }
+    }
+    placing = null;
+    view.classList.remove("pick");
+    commit();
+    openNote(n);
+  };
+  window.addEventListener("pointermove", mv);
+  window.addEventListener("pointerup", upf);
+}
+
 /** A click on the preview while «Centre» is on: the zoom looks there. */
 function pickCentre(e: PointerEvent): void {
   if (!picking || !sel || sel.kind !== "zoom" || !o) return;
@@ -534,6 +620,13 @@ function play(): void {
     const step = (): void => {
       if (video.paused || !o) return;
       const tt = video.currentTime;
+      // the speed here: the picture and the sound (its pitch kept) play at it
+      const rate = rateAt(tt, P().speeds);
+      if (video.playbackRate !== rate) {
+        video.playbackRate = rate;
+        for (const a of [sounds.system, sounds.mic]) if (a) a.playbackRate = rate;
+        camVideo.playbackRate = rate;
+      }
       const cut = cutAt(tt, P().cuts);
       if (cut) {
         if (cut.t1 >= dur - 0.02) {
@@ -554,8 +647,16 @@ function play(): void {
   });
 }
 
-/** The two sound tracks follow the picture: started, stopped, pulled back when they drift. */
+/** The two sound tracks and the camera follow the picture: started, stopped, pulled back when they drift. */
 function syncSounds(playing: boolean, force = false): void {
+  if (hasCam()) {
+    const want = Math.max(0, video.currentTime - camStart);
+    if (!playing) camVideo.pause();
+    else {
+      if (force || Math.abs(camVideo.currentTime - want) > 0.15) camVideo.currentTime = want;
+      if (camVideo.paused && video.currentTime >= camStart) void camVideo.play().catch(() => undefined);
+    }
+  }
   for (const a of [sounds.system, sounds.mic]) {
     if (!a) continue;
     if (!playing) {
@@ -578,6 +679,7 @@ function seek(tt: number): void {
   const x = Math.min(Math.max(0, tt), dur);
   video.currentTime = x;
   for (const a of [sounds.system, sounds.mic]) if (a) a.currentTime = x;
+  if (hasCam()) camVideo.currentTime = Math.max(0, x - camStart);
   paintTimeline();
   paintTime();
 }
@@ -752,6 +854,20 @@ function buildSide(): void {
     cropRow.append($("span", "ed-note", esc(t("edCropped", `${crop.w} × ${crop.h}`))), off);
   }
   fr.append(cropRow);
+  // the camera, when it was recorded
+  if (o.info.meta.camera) {
+    const ca = section(t("edCamera"));
+    toggle(ca, t("edCamShow"), () => look().camShow, (v) => (look().camShow = v));
+    ca.append($("span", "ed-note", esc(t("edCamCorner"))));
+    segs(ca, [["tl", "↖"], ["tr", "↗"], ["bl", "↙"], ["br", "↘"]] as Array<[Project["look"]["camCorner"], string]>, () => look().camCorner, (v) => {
+      snapshot();
+      look().camCorner = v;
+      commit(true);
+    });
+    ca.lastElementChild?.classList.add("arrows");
+    slider(ca, t("edCamSize"), 0.12, 0.5, () => look().camSize, (v) => (look().camSize = v), pct);
+    toggle(ca, t("edCamRound"), () => look().camRound, (v) => (look().camRound = v));
+  }
   // the cursor
   const cu = section(t("edCursor"));
   const noCursor = !o.ctx.log.moves.length;
@@ -847,24 +963,35 @@ function buildTransport(): void {
   pl.title = "SPACE";
   pl.addEventListener("click", play);
   const time = $("span", "ed-time");
-  const tool = (icon: string, label: string, keyName: string, f: () => void, disabled = false): HTMLButtonElement => {
-    const b = $("button", "ed-tool", `${svg(icon, 13)}<span>${esc(label)}</span><kbd>${keyName}</kbd>`) as HTMLButtonElement;
+  const tool = (icon: string, label: string, keyName: string, f: () => void, disabled = false, cls = ""): HTMLButtonElement => {
+    const b = $("button", `ed-tool ${cls}`, `${svg(icon, 13)}<span>${esc(label)}</span><kbd>${keyName}</kbd>`) as HTMLButtonElement;
     b.type = "button";
     b.disabled = disabled;
     b.addEventListener("click", f);
     return b;
   };
-  tr.append(pl, time, $("span", "grow"), tool("zoom", t("edAddZoom"), "Z", addZoomHere), tool("cut", t("edAddCut"), "X", addCutHere), tool("undo", t("edUndo"), "CTRL+Z", () => undo(true), !undoStack.length), tool("redo", t("edRedo"), "CTRL+Y", () => undo(false), !redoStack.length));
+  tr.append(
+    pl,
+    time,
+    $("span", "grow"),
+    tool("zoom", t("edAddZoom"), "Z", addZoomHere),
+    tool("timer", t("edAddSpeed"), "S", () => addHere("speed")),
+    tool("edit", t("edAddNote"), "N", () => addHere("note")),
+    tool("cut", t("edAddCut"), "X", addCutHere),
+    tool("undo", t("edUndo"), "CTRL+Z", () => undo(true), !undoStack.length, "undo"),
+    tool("redo", t("edRedo"), "CTRL+Y", () => undo(false), !redoStack.length, "redo"),
+  );
   paintTime();
 }
 
 function paintTime(): void {
   const time = tr.querySelector(".ed-time");
   if (!time || !o) return;
-  time.innerHTML = `${fmt(toVideo(video.currentTime, P().cuts, dur))} <span>/ ${fmt(outDuration(P().cuts, dur))}</span>`;
-  const tools = tr.querySelectorAll<HTMLButtonElement>(".ed-tool");
-  if (tools[2]) tools[2].disabled = !undoStack.length;
-  if (tools[3]) tools[3].disabled = !redoStack.length;
+  time.innerHTML = `${fmt(toVideo(video.currentTime, P().cuts, dur, P().speeds))} <span>/ ${fmt(outDuration(P().cuts, dur, P().speeds))}</span>`;
+  const undoB = tr.querySelector<HTMLButtonElement>(".ed-tool.undo");
+  const redoB = tr.querySelector<HTMLButtonElement>(".ed-tool.redo");
+  if (undoB) undoB.disabled = !undoStack.length;
+  if (redoB) redoB.disabled = !redoStack.length;
 }
 
 function addZoomHere(): void {
@@ -880,6 +1007,34 @@ function addZoomHere(): void {
   commit();
 }
 
+/** A speed (2×, 3 s) or a note (a text, 3 s, by the cursor) from the playhead. */
+function addHere(kind: "speed" | "note"): void {
+  if (!o) return;
+  const tt = video.currentTime;
+  snapshot();
+  const it = makeItem(kind, tt, Math.min(dur, tt + 3));
+  sel = { kind, id: it.id };
+  buildTimeline();
+  commit();
+  if (kind === "note") openNote(it as Note);
+  else openSpeed(it as Speed);
+}
+
+/** A new speed or note over t0 … t1 (added to the project). */
+function makeItem(kind: "speed" | "note", t0: number, t1: number, id = Date.now()): Speed | Note {
+  if (kind === "speed") {
+    const s: Speed = { id, t0, t1, rate: 2 };
+    P().speeds = normalizeSpeeds([...P().speeds.filter((x) => x.id !== id), s], dur);
+    return P().speeds.find((x) => x.id === id) ?? s;
+  }
+  const ar = areaOf(o!.info.meta, P().crop);
+  const p = pathAt(o!.ctx.path, t0 * 1000) ?? [ar.x + ar.w / 2, ar.y + ar.h / 2];
+  const size = Math.round(o!.info.meta.h * 0.035);
+  const n: Note = { id, t0, t1, kind: "text", x: Math.min(ar.x + ar.w - 4 * size, Math.max(ar.x + 4 * size, p[0])), y: Math.max(ar.y + 2 * size, p[1] - 2.5 * size), x2: p[0], y2: p[1], text: t("edNoteText"), color: "paper", size };
+  P().notes = [...P().notes.filter((x) => x.id !== id), n].sort((a, b) => a.t0 - b.t0);
+  return n;
+}
+
 function addCutHere(): void {
   if (!o) return;
   const tt = video.currentTime;
@@ -893,7 +1048,9 @@ function addCutHere(): void {
 
 // ---------------------------------------------------------------- the timeline
 
-const ROWS = { ruler: [0, 28], video: [32, 56], zoom: [94, 40], cut: [140, 40] } as const;
+const ROWS = { ruler: [0, 26], video: [28, 48], zoom: [80, 30], speed: [114, 30], cut: [148, 30], note: [182, 30] } as const;
+const KINDS: Kind[] = ["zoom", "speed", "cut", "note"];
+const itemsOf = (kind: Kind): Item[] => (kind === "zoom" ? P().zooms : kind === "cut" ? P().cuts : kind === "speed" ? P().speeds : P().notes);
 
 function xOf(tt: number): number {
   return (tt / Math.max(0.001, dur)) * tlInner.clientWidth;
@@ -933,16 +1090,14 @@ function buildTimeline(): void {
   const vt = track(ROWS.video, "", "video");
   vt.append($("div", "ed-thumbs"));
   vt.addEventListener("pointerdown", (e) => scrub(e, vt));
-  const zt = track(ROWS.zoom, t("edTrackZoom"), "zoom");
-  const ct = track(ROWS.cut, t("edTrackCut"), "cut");
-  for (const [el, kind] of [
-    [zt, "zoom"],
-    [ct, "cut"],
-  ] as const)
+  const names: Record<Kind, string> = { zoom: t("edTrackZoom"), speed: t("edTrackSpeed"), cut: t("edTrackCut"), note: t("edTrackNote") };
+  for (const kind of KINDS) {
+    const el = track(ROWS[kind], names[kind], kind);
     el.addEventListener("pointerdown", (e) => {
       if ((e.target as Element).closest(".ed-block")) return;
       newBlock(e, kind);
     });
+  }
   tlInner.append($("div", "ed-head-line"));
   paintThumbsBack();
   paintTimeline();
@@ -980,16 +1135,15 @@ function paintTimeline(): void {
     s.style.width = `${Math.max(2, xOf(c.t1) - xOf(c.t0))}px`;
     vt.append(s);
   }
-  for (const kind of ["zoom", "cut"] as const) {
+  for (const kind of KINDS) {
     const trackEl = tlInner.querySelector<HTMLElement>(`.ed-track.${kind}`)!;
     trackEl.querySelectorAll(".ed-block").forEach((e) => e.remove());
-    const items: Array<Zoom | Cut> = kind === "zoom" ? P().zooms : P().cuts;
-    for (const it of items) {
+    for (const it of itemsOf(kind)) {
       const z = kind === "zoom" ? (it as Zoom) : null;
       const b = $("div", `ed-block ${kind}${z?.auto ? " auto" : ""}${sel?.kind === kind && sel.id === it.id ? " sel" : ""}`);
       b.style.left = `${xOf(it.t0)}px`;
       b.style.width = `${Math.max(10, xOf(it.t1) - xOf(it.t0))}px`;
-      b.innerHTML = z ? `${svg("zoom", 11)}<span>${String(z.z).replace(".", ",")}×${z.follow ? " ↝" : ""}</span>` : `${svg("cut", 11)}<span>${(it.t1 - it.t0).toFixed(1).replace(".", ",")}</span>`;
+      b.innerHTML = blockLabel(kind, it);
       b.addEventListener("pointerdown", (e) => dragBlock(e, b, kind, it));
       trackEl.append(b);
     }
@@ -998,8 +1152,24 @@ function paintTimeline(): void {
   line.style.left = `${xOf(video.currentTime)}px`;
 }
 
-/** Dragging on an empty part of a track: a new zoom or cut there (a click makes a 2.5 s zoom or a 1 s cut). */
-function newBlock(e: PointerEvent, kind: "zoom" | "cut"): void {
+/** What a block says: a zoom's depth, a cut's length, a speed, a note's text or kind. */
+function blockLabel(kind: Kind, it: Item): string {
+  const n1 = (v: number): string => String(v).replace(".", ",");
+  if (kind === "zoom") {
+    const z = it as Zoom;
+    return `${svg("zoom", 11)}<span>${n1(z.z)}×${z.follow ? " ↝" : ""}</span>`;
+  }
+  if (kind === "speed") return `${svg("timer", 11)}<span>${n1((it as Speed).rate)}×</span>`;
+  if (kind === "note") {
+    const n = it as Note;
+    const what = n.kind === "text" ? n.text.trim() || "…" : n.kind === "arrow" ? t("edNoteArrow") : t("edNoteBox");
+    return `<i class="dot" style="background:${NOTE_COLORS[n.color]}"></i><span>${esc(what)}</span>`;
+  }
+  return `${svg("cut", 11)}<span>${(it.t1 - it.t0).toFixed(1).replace(".", ",")}</span>`;
+}
+
+/** Dragging on an empty part of a track: a new zoom, speed, cut or note there (a click: 2.5 s zoom, 3 s speed or note, 1 s cut). */
+function newBlock(e: PointerEvent, kind: Kind): void {
   if (!o) return;
   const t0 = tOf(e.clientX);
   snapshot();
@@ -1011,9 +1181,18 @@ function newBlock(e: PointerEvent, kind: "zoom" | "cut"): void {
     if (kind === "zoom") {
       const rest = P().zooms.filter((z) => z.id !== id);
       P().zooms = [...rest, { id, t0: a, t1: b, z: P().look.zoomDepth, cx: p[0], cy: p[1], follow: false, auto: false }].sort((x, y) => x.t0 - y.t0);
-    } else {
+    } else if (kind === "cut") {
       const rest = P().cuts.filter((c) => c.id !== id);
       P().cuts = [...rest, { id, t0: a, t1: b }].sort((x, y) => x.t0 - y.t0);
+    } else if (kind === "speed") {
+      const old = P().speeds.find((s) => s.id === id);
+      P().speeds = [...P().speeds.filter((s) => s.id !== id), { id, t0: a, t1: b, rate: old?.rate ?? 2 }].sort((x, y) => x.t0 - y.t0);
+    } else {
+      const old = P().notes.find((n) => n.id === id);
+      if (old) {
+        old.t0 = a;
+        old.t1 = b;
+      } else makeItem("note", a, b, id);
     }
     paintTimeline();
   };
@@ -1025,20 +1204,25 @@ function newBlock(e: PointerEvent, kind: "zoom" | "cut"): void {
   const upf = (ev: PointerEvent): void => {
     window.removeEventListener("pointermove", mv);
     window.removeEventListener("pointerup", upf);
-    if (!moved) make(Math.min(dur, t0 + (kind === "zoom" ? 2.5 : 1)));
+    if (!moved) make(Math.min(dur, t0 + (kind === "zoom" ? 2.5 : kind === "cut" ? 1 : 3)));
     else make(tOf(ev.clientX));
     if (kind === "cut") P().cuts = normalizeCuts(P().cuts, dur);
-    else P().zooms = P().zooms.filter((z) => z.t1 - z.t0 >= 0.3);
-    sel = kind === "zoom" && P().zooms.some((z) => z.id === id) ? { kind, id } : null;
+    else if (kind === "zoom") P().zooms = P().zooms.filter((z) => z.t1 - z.t0 >= 0.3);
+    else if (kind === "speed") P().speeds = normalizeSpeeds(P().speeds, dur);
+    else P().notes = P().notes.filter((n) => n.t1 - n.t0 >= 0.2);
+    const made = itemsOf(kind).find((x) => x.id === id);
+    sel = kind !== "cut" && made ? { kind, id } : null;
     paintTimeline();
     commit();
+    if (made && kind === "speed") openSpeed(made as Speed);
+    if (made && kind === "note") openNote(made as Note);
   };
   window.addEventListener("pointermove", mv);
   window.addEventListener("pointerup", upf);
 }
 
 /** A block: drag its body to move it, its edges to stretch it; a click opens it. */
-function dragBlock(e: PointerEvent, el: HTMLElement, kind: "zoom" | "cut", it: Zoom | Cut): void {
+function dragBlock(e: PointerEvent, el: HTMLElement, kind: Kind, it: Item): void {
   e.stopPropagation();
   const b = el.getBoundingClientRect();
   const edge = e.clientX - b.left < 8 ? "l" : b.right - e.clientX < 8 ? "r" : "m";
@@ -1071,13 +1255,18 @@ function dragBlock(e: PointerEvent, el: HTMLElement, kind: "zoom" | "cut", it: Z
     document.body.style.cursor = "";
     if (moved) {
       if (kind === "cut") P().cuts = normalizeCuts(P().cuts, dur);
+      else if (kind === "speed") P().speeds = normalizeSpeeds(P().speeds, dur);
+      else if (kind === "note") P().notes.sort((a, c) => a.t0 - c.t0);
       else P().zooms.sort((a, c) => a.t0 - c.t0);
+      paintTimeline();
       commit();
       return;
     }
     sel = { kind, id: it.id };
     paintTimeline();
     if (kind === "zoom") openZoom(it as Zoom);
+    else if (kind === "speed") openSpeed(it as Speed);
+    else if (kind === "note") openNote(it as Note);
     else openCut(it as Cut);
   };
   document.body.style.cursor = edge === "m" ? "grabbing" : "ew-resize";
@@ -1098,7 +1287,98 @@ function placePop(pop: HTMLElement, anchor: Element): void {
 function closePop(): void {
   popZoom.classList.remove("on");
   picking = false;
+  placing = null;
   view.classList.remove("pick");
+}
+
+/** A popover's «Delete»: the item goes. */
+function deleteButton(kind: Kind, id: number): HTMLButtonElement {
+  const del = $("button", "ed-btn line", `${svg("trash", 14)}<span>${esc(t("edDelete"))}</span>`) as HTMLButtonElement;
+  del.type = "button";
+  del.addEventListener("click", () => {
+    sel = { kind, id };
+    deleteSelected();
+  });
+  return del;
+}
+
+function openSpeed(s: Speed): void {
+  popZoom.innerHTML = `<span class="micro">${esc(t("edSpeedPop"))}</span><span class="ed-note">${esc(t("edSpeedNote"))}</span>`;
+  segs(popZoom, SPEEDS.map((v) => [v, `${String(v).replace(".", ",")}×`] as [number, string]), () => s.rate, (v) => {
+    snapshot();
+    s.rate = v;
+    paintTimeline();
+    paintTime();
+    commit();
+  });
+  const actions = $("div", "ed-pop-actions");
+  actions.append(deleteButton("speed", s.id));
+  popZoom.append(actions);
+  placePop(popZoom, tlInner.querySelector(".ed-block.speed.sel") ?? tlInner);
+}
+
+function openNote(n: Note): void {
+  sel = { kind: "note", id: n.id };
+  paintTimeline();
+  popZoom.innerHTML = `<span class="micro">${esc(t("edNotePop"))}</span>`;
+  segs(popZoom, [["text", t("edNoteTextKind")], ["arrow", t("edNoteArrow")], ["box", t("edNoteBox")]] as Array<[NoteKind, string]>, () => n.kind, (v) => {
+    snapshot();
+    n.kind = v;
+    commit();
+    openNote(n);
+  });
+  if (n.kind === "text") {
+    const input = $("input", "ed-input") as HTMLInputElement;
+    input.value = n.text;
+    input.maxLength = 200;
+    input.placeholder = t("edNoteText");
+    let first = true;
+    input.addEventListener("input", () => {
+      if (first) snapshot();
+      first = false;
+      n.text = input.value;
+      paintTimeline();
+      commit();
+    });
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter" || e.key === "Escape") input.blur();
+    });
+    popZoom.append(input);
+  }
+  // the colours
+  const row = $("div", "ed-colors");
+  for (const c of Object.keys(NOTE_COLORS) as NoteColor[]) {
+    const b = $("button", `ed-color${n.color === c ? " on" : ""}`) as HTMLButtonElement;
+    b.type = "button";
+    b.style.background = NOTE_COLORS[c];
+    b.addEventListener("click", () => {
+      snapshot();
+      n.color = c;
+      paintTimeline();
+      commit();
+      openNote(n);
+    });
+    row.append(b);
+  }
+  popZoom.append(row);
+  const base = o!.info.meta.h * 0.035;
+  slider(popZoom, t("edNoteSize"), base * 0.5, base * 3, () => n.size, (v) => (n.size = Math.round(v)), (v) => `${Math.round((v / base) * 100)}%`, { look: false });
+  const place = $("button", "ed-link", esc(t(n.kind === "text" ? "edNotePlaceText" : "edNotePlaceDrag"))) as HTMLButtonElement;
+  place.type = "button";
+  place.addEventListener("click", () => {
+    placing = n;
+    view.classList.add("pick");
+    if (video.currentTime < n.t0 || video.currentTime > n.t1) seek((n.t0 + n.t1) / 2);
+    popZoom.classList.remove("on");
+    say(t(n.kind === "text" ? "edNotePlaceText" : "edNotePlaceDrag"));
+  });
+  const actions = $("div", "ed-pop-actions");
+  actions.append(deleteButton("note", n.id));
+  popZoom.append(place, actions);
+  if (video.currentTime < n.t0 || video.currentTime > n.t1) seek(Math.min(n.t1, n.t0 + 0.25));
+  paint();
+  placePop(popZoom, tlInner.querySelector(".ed-block.note.sel") ?? tlInner);
 }
 
 function openZoom(k: Zoom): void {
@@ -1159,8 +1439,12 @@ function openCut(c: Cut): void {
 function deleteSelected(): void {
   if (!sel) return;
   snapshot();
-  if (sel.kind === "zoom") P().zooms = P().zooms.filter((z) => z.id !== sel!.id);
-  else P().cuts = P().cuts.filter((c) => c.id !== sel!.id);
+  const id = sel.id;
+  if (sel.kind === "zoom") P().zooms = P().zooms.filter((z) => z.id !== id);
+  else if (sel.kind === "speed") P().speeds = P().speeds.filter((s) => s.id !== id);
+  else if (sel.kind === "note") P().notes = P().notes.filter((n) => n.id !== id);
+  else P().cuts = P().cuts.filter((c) => c.id !== id);
+  paintTime();
   sel = null;
   closePop();
   paintTimeline();
@@ -1333,6 +1617,8 @@ function keys(e: KeyboardEvent): void {
     play();
   } else if (e.code === "KeyZ") addZoomHere();
   else if (e.code === "KeyX") addCutHere();
+  else if (e.code === "KeyS") addHere("speed");
+  else if (e.code === "KeyN") addHere("note");
   else if (e.key === "Delete" || e.key === "Backspace") deleteSelected();
   else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
     e.preventDefault();

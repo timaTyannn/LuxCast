@@ -13,6 +13,8 @@ export interface Settings {
   system_audio: boolean;
   mic: boolean;
   mic_device: string;
+  camera: boolean;
+  camera_device: string;
   fps: 30 | 60;
   countdown: boolean;
   last_rect: [number, number, number, number] | null;
@@ -52,6 +54,12 @@ export interface Item {
   thumb: boolean;
   edited: boolean;
   bytes: number;
+}
+
+/** A camera (`cameras_list`): its id and name. */
+export interface Camera {
+  id: string;
+  name: string;
 }
 
 export interface Mic {
@@ -95,6 +103,8 @@ let demo: View = {
     system_audio: true,
     mic: false,
     mic_device: "",
+    camera: false,
+    camera_device: "",
     fps: 60,
     countdown: true,
     last_rect: null,
@@ -134,6 +144,7 @@ function demoCall<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (cmd === "library_list") return Promise.resolve(structuredClone(demoItems) as T);
   if (cmd === "library_delete") demoItems = demoItems.filter((i) => i.id !== a.id);
   if (cmd === "library_rename") demoItems = demoItems.map((i) => (i.id === a.id ? { ...i, name: String(a.name) } : i));
+  if (cmd === "cameras_list") return Promise.resolve([{ id: "c", name: "Logi C270 HD WebCam" }] satisfies Camera[] as T);
   if (cmd === "mics_list") return Promise.resolve([{ id: "a", name: "Микрофон (USB Audio)", default: true }, { id: "b", name: "Гарнитура", default: false }] satisfies Mic[] as T);
   if (cmd === "record_state") return Promise.resolve({ state: "idle", elapsed_ms: 0, at: Date.now(), mode: "", error: null, warn: null, id: null } satisfies RecordState as T);
   if (cmd === "apps_running") {

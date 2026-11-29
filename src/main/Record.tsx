@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { duration, size, t, when } from "../common/i18n.ts";
 import { chip } from "../common/keys.ts";
 import { Icon, Kc } from "../common/ui.tsx";
-import { call, fileUrl, type Item, type Mic, type RecordState, type View } from "./api.ts";
+import { call, fileUrl, type Camera, type Item, type Mic, type RecordState, type View } from "./api.ts";
 import { Check, Label, LinkButton, Section } from "./parts.tsx";
 
 const MODES: Array<{ id: "area" | "window" | "screen"; icon: string; title: "modeArea" | "modeWindow" | "modeScreen"; line: "modeAreaLine" | "modeWindowLine" | "modeScreenLine" }> = [
@@ -30,8 +30,10 @@ export function RecordTab(props: {
   const { view, items, rec, change, start, reload, setError, error } = props;
   const s = view.settings;
   const [mics, setMics] = useState<Mic[]>([]);
+  const [cams, setCams] = useState<Camera[]>([]);
   useEffect(() => {
     void call<Mic[]>("mics_list").then((m) => setMics(m ?? []));
+    void call<Camera[]>("cameras_list").then((c) => setCams(c ?? []));
   }, []);
   const busy = !!rec && ["pick", "countdown", "starting", "rec", "paused", "saving"].includes(rec.state);
 
@@ -81,6 +83,30 @@ export function RecordTab(props: {
                 ))}
               </select>
             </div>
+          ) : null}
+        </Section>
+
+        <Section>
+          <Label>{t("cameraLabel")}</Label>
+          <Check checked={s.camera} label={t("camera")} onChange={(v) => void change({ camera: v })} />
+          <p className="mt-0 mb-1.5 pl-6 text-[11px] text-ash">{cams.length ? t("cameraLine") : t("cameraNone")}</p>
+          {s.camera && cams.length > 1 ? (
+            <div className="pl-6">
+              <select
+                value={s.camera_device}
+                onChange={(e) => void change({ camera_device: e.target.value })}
+                className="h-8 w-full border border-l2 bg-ink0 px-2 text-[12px] text-paper outline-none focus:border-ash"
+              >
+                <option value="">{`${t("cameraFirst")}: ${cams[0].name}`}</option>
+                {cams.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : s.camera && cams.length === 1 ? (
+            <p className="mt-0 mb-0 pl-6 text-[12px] text-paper">{cams[0].name}</p>
           ) : null}
         </Section>
 

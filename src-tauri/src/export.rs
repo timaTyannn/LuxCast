@@ -21,8 +21,8 @@ pub struct Opts {
     pub h: u32,
     pub fps: u32,
     pub name: String,
-    /// The pieces kept, recording seconds, in order.
-    pub kept: Vec<[f64; 2]>,
+    /// The pieces kept, recording seconds, in order: [start, end] or [start, end, speed].
+    pub kept: Vec<Vec<f64>>,
     pub system: f32,
     pub mic: f32,
     /// GIF: play again and again.
@@ -32,6 +32,13 @@ pub struct Opts {
 
 fn yes() -> bool {
     true
+}
+
+impl Opts {
+    /// The pieces as (start, end, speed); a speed outside 0.05 … 16 is 1.
+    pub fn pieces(&self) -> Vec<(f64, f64, f64)> {
+        self.kept.iter().filter(|v| v.len() >= 2).map(|v| (v[0], v[1], v.get(2).copied().filter(|r| (0.05..=16.0).contains(r)).unwrap_or(1.0))).collect()
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -213,7 +220,7 @@ pub fn chunk(job: &str, bytes: &[u8], ts_us: i64, key: bool) -> Result<(), Strin
         #[cfg(windows)]
         Kind::Mp4 { writer, frames, pcm, pcm_at } => {
             if writer.is_none() {
-                *pcm = mix(&j.dir, &j.opts.kept, j.opts.system, j.opts.mic);
+                *pcm = mix(&j.dir, &j.opts.pieces(), j.opts.system, j.opts.mic);
                 let w = crate::capture::mf::Writer::export(&j.out, j.opts.w, j.opts.h, j.opts.fps, Some(crate::capture::audio::RATE), Some(&parameter_sets(bytes)))?;
                 *writer = Some(w);
             }
@@ -319,27 +326,30 @@ pub fn read_wav(path: &Path) -> Vec<i16> {
     Vec::new()
 }
 
-/// The export's sound: the kept pieces of the PC's sound and the microphone, each at its volume,
-/// added (and held inside 16 bits), 48 kHz stereo.
-pub fn mix(dir: &Path, kept: &[[f64; 2]], system: f32, mic: f32) -> Vec<i16> {
+/// The export's sound: the kept pieces (start, end, speed) of the PC's sound and the microphone, each
+/// at its volume, a sped-up or slowed piece stretched with its pitch kept (stretch.rs), added and held
+/// inside 16 bits, 48 kHz stereo.
+pub fn mix(dir: &Path, pieces: &[(f64, f64, f64)], system: f32, mic: f32) -> Vec<i16> {
     let rate = f64::from(crate::capture::audio::RATE);
     let tracks: Vec<(Vec<i16>, f32)> = [("system.wav", system), ("mic.wav", mic)].iter().filter(|(_, v)| *v > 0.0).map(|(f, v)| (read_wav(&dir.join(f)), *v)).filter(|(s, _)| !s.is_empty()).collect();
-    let total: usize = kept.iter().map(|[a, b]| ((b - a).max(0.0) * rate).round() as usize * 2).sum();
-    let mut out = vec![0i16; total];
-    let mut at = 0;
-    for [a, b] in kept {
-        let from = (a.max(0.0) * rate).round() as usize * 2;
-        let n = ((b - a).max(0.0) * rate).round() as usize * 2;
-        for (s, v) in &tracks {
-            for k in 0..n {
-                let Some(&x) = s.get(from + k) else { break };
-                let sum = f32::from(out[at + k]) + f32::from(x) * v;
-                out[at + k] = sum.clamp(-32768.0, 32767.0) as i16;
+    let out_len = |a: f64, b: f64, r: f64| (((b - a).max(0.0) / r) * rate).round() as usize * 2;
+    let total: usize = pieces.iter().map(|&(a, b, r)| out_len(a, b, r)).sum();
+    let mut acc = vec![0f32; total];
+    for (s, v) in &tracks {
+        let mut at = 0;
+        for &(a, b, r) in pieces {
+            let from = (a.max(0.0) * rate).round() as usize * 2;
+            let n = ((b - a).max(0.0) * rate).round() as usize * 2;
+            let want = out_len(a, b, r);
+            let src: Vec<f32> = (0..n).map(|k| s.get(from + k).map_or(0.0, |&x| f32::from(x))).collect();
+            let y = if (r - 1.0).abs() < 1e-9 { src } else { crate::stretch::stretch(&src, r) };
+            for k in 0..want {
+                acc[at + k] += y.get(k).copied().unwrap_or(0.0) * v;
             }
+            at += want;
         }
-        at += n;
     }
-    out
+    acc.iter().map(|x| x.clamp(-32768.0, 32767.0) as i16).collect()
 }
 
 // ---------------------------------------------------------------- GIF
@@ -403,12 +413,16 @@ mod tests {
         };
         write("system.wav", 1000);
         write("mic.wav", 30000);
-        let pcm = mix(&dir, &[[0.0, 0.25], [0.5, 0.75]], 1.0, 0.5);
+        let pcm = mix(&dir, &[(0.0, 0.25, 1.0), (0.5, 0.75, 1.0)], 1.0, 0.5);
         assert_eq!(pcm.len(), 2 * 12_000 * 2, "half a second, stereo");
         assert!((i32::from(pcm[0]) - 16000).abs() <= 2, "{}", pcm[0]);
-        let loud = mix(&dir, &[[0.0, 0.1]], 2.0, 2.0);
+        let loud = mix(&dir, &[(0.0, 0.1, 1.0)], 2.0, 2.0);
         assert_eq!(loud[0], 32767, "held inside 16 bits");
-        assert!(mix(&dir, &[[0.0, 0.1]], 0.0, 0.0).iter().all(|&s| s == 0));
+        assert!(mix(&dir, &[(0.0, 0.1, 1.0)], 0.0, 0.0).iter().all(|&s| s == 0));
+        // a second at 2×: half a second of sound, as loud
+        let fast = mix(&dir, &[(0.0, 1.0, 2.0)], 1.0, 0.0);
+        assert_eq!(fast.len(), 24_000 * 2);
+        assert!((i32::from(fast[10_000]) - 1000).abs() <= 2, "{}", fast[10_000]);
         assert!(read_wav(&dir.join("none.wav")).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -420,7 +434,7 @@ mod tests {
         let rec = dir.join("rec");
         std::fs::create_dir_all(&rec).unwrap();
         std::fs::write(rec.join("meta.json"), "{}").unwrap();
-        let o = Opts { format: "gif".into(), w: 32, h: 16, fps: 15, name: "t".into(), kept: vec![[0.0, 1.0]], system: 1.0, mic: 1.0, r#loop: true };
+        let o = Opts { format: "gif".into(), w: 32, h: 16, fps: 15, name: "t".into(), kept: vec![vec![0.0, 1.0]], system: 1.0, mic: 1.0, r#loop: true };
         let s = begin(&rec, &dir, o).unwrap();
         for i in 0..3u8 {
             gif_frame(&s.job, vec![i * 80; 32 * 16 * 4]).unwrap();
