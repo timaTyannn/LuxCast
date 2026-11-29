@@ -140,18 +140,24 @@ impl Writer {
         }
     }
 
-    /// The export: H.264 `w` × `h` from the page (Annex B, written as it is) and, with `audio`, 16-bit
-    /// PCM at `rate` Hz stereo encoded to AAC. A plain MP4 with its index in front.
-    pub fn export(path: &Path, w: u32, h: u32, fps: u32, audio: Option<u32>) -> Result<Writer, String> {
+    /// The export: H.264 `w` × `h` from the page (Annex B, written as it is; `seq` its SPS and PPS)
+    /// and, with `audio`, 16-bit PCM at `rate` Hz stereo encoded to AAC. A plain MP4.
+    pub fn export(path: &Path, w: u32, h: u32, fps: u32, audio: Option<u32>, seq: Option<&[u8]>) -> Result<Writer, String> {
         startup()?;
         let attrs = attributes(4)?;
         // SAFETY: COM calls with live objects; the strings outlive them.
         unsafe {
             attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1).map_err(|e| e.to_string())?;
-            attrs.SetUINT32(&MF_MPEG4SINK_MOOV_BEFORE_MDAT, 1).map_err(|e| e.to_string())?;
+            // the page sends frames as fast as it draws them; the writer never makes it wait
+            attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1).map_err(|e| e.to_string())?;
             attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4).map_err(|e| e.to_string())?;
+            // (the index is moved to the front afterwards by faststart.rs: MF's own way of doing it
+            // breaks the file)
             let sink = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attrs).map_err(|e| format!("MP4: {e}"))?;
             let t = h264_type(w, h, fps, 0).map_err(|e| e.to_string())?;
+            if let Some(seq) = seq.filter(|s| !s.is_empty()) {
+                t.SetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, seq).map_err(|e| e.to_string())?;
+            }
             let video = sink.AddStream(&t).map_err(|e| format!("H.264: {e}"))?;
             sink.SetInputMediaType(video, &t, None).map_err(|e| format!("H.264 {w}×{h}: {e}"))?;
             let audio = match audio {

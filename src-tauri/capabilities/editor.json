@@ -1,0 +1,32 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "editor",
+  "description": "The editor (editor.html): reads the recording and its project, saves the project and the last style, adds a background picture, exports (the H.264 track and its samples in, the encoded frames or the GIF's frames out), opens and shows the result; moves, shows, minimises, maximises and closes itself; hears luxcast://editor and luxcast://library.",
+  "windows": [
+    "editor"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "core:window:allow-show",
+    "core:window:allow-set-focus",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
+    "allow-app-view",
+    "allow-editor-info",
+    "allow-editor-save",
+    "allow-editor-style",
+    "allow-bg-add",
+    "allow-reveal-path",
+    "allow-open-path",
+    "allow-export-track",
+    "allow-export-samples",
+    "allow-export-begin",
+    "allow-export-chunk",
+    "allow-export-gif-frame",
+    "allow-export-finish",
+    "allow-export-cancel"
+  ]
+}

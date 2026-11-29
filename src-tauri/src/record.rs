@@ -115,6 +115,9 @@ fn state_of(name: &str) -> State {
 
 /// Where exported videos go: the chosen folder, else «Videos\LuxCast».
 pub fn out_dir(s: &Settings) -> PathBuf {
+    if std::env::var_os("LUXCAST_HOME").is_some_and(|v| !v.is_empty()) {
+        return crate::paths::local_dir().join("exports");
+    }
     if !s.out_dir.is_empty() {
         return PathBuf::from(&s.out_dir);
     }

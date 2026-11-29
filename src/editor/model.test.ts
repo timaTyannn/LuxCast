@@ -19,7 +19,7 @@ describe("cuts", () => {
     expect(toRecording(9, cuts, 20)).toBe(16);
     expect(toRecording(99, cuts, 20)).toBe(20);
     expect(toVideo(16, cuts, 20)).toBe(9);
-    expect(toVideo(12, cuts, 20)).toBe(8, "inside a cut: where it ends");
+    expect(toVideo(12, cuts, 20)).toBe(8);
     expect(cutAt(12, cuts)?.id).toBe(2);
     expect(cutAt(15, cuts)).toBeNull();
   });
@@ -66,7 +66,7 @@ describe("the camera", () => {
     const mid = camera(10.2, [k], 1920, 1080, none);
     expect(mid.z).toBeGreaterThan(1);
     expect(mid.z).toBeLessThan(2);
-    expect(camera(12, [k], 1920, 1080, none)).toEqual({ z: 2, cx: 480, cy: 300 }, "kept inside: half the view is 480 wide");
+    expect(camera(12, [k], 1920, 1080, none)).toEqual({ z: 2, cx: 480, cy: 300 });
     expect(camera(14 + rampOf(2) + 0.01, [k], 1920, 1080, none).z).toBe(1);
   });
   test("pans between zooms that follow each other", () => {
@@ -125,7 +125,7 @@ describe("the project", () => {
     expect(p.zooms).toEqual([{ id: 1, t0: 1, t1: 60, z: 3, cx: 1920, cy: 10, follow: true, auto: false }]);
     expect(p.cuts.length).toBe(1);
     expect(p.volume).toEqual({ system: 2, mic: 1 });
-    expect(p.look.radius).toBe(20, "a project without its look takes the last style");
+    expect(p.look.radius).toBe(20);
     const fresh = projectOf(null, meta, { radius: 20 });
     expect([fresh.name, fresh.look.radius, fresh.autoDone]).toEqual(["Запись", 20, false]);
   });

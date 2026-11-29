@@ -1,1 +1,1120 @@
-document.body.textContent = "LuxCast";
+/**
+ * The editor (editor.html; shell: src-tauri/src/editor.rs), after Lux's frames И-08 and И-09: the
+ * preview drawn on the GPU (render.ts, the same drawing the export uses), the look on the right
+ * (background, frame, cursor, zoom, sound, format), the transport, and the timeline with the picture,
+ * the zooms (auto ones dashed) and the pieces cut out. Every change is saved by itself
+ * (`project.json`), and the look becomes the style new recordings start with.
+ *
+ * With `?selftest=…` (LuxCast.exe --selftest, a hidden window) it runs src/editor/selftest.ts instead.
+ */
+import "./editor.css";
+import { isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { setLang, t, size as fmtSize } from "../common/i18n.ts";
+import { svg } from "../common/icons.ts";
+import { runExport, type Choice } from "./exporter.ts";
+import { background, bgUrl, call as invoke, COLORS, demo, fileUrl, GRADIENTS, open, prepare, type Opened } from "./load.ts";
+import { camera, cutAt, keptRanges, normalizeCuts, outDuration, outSize, pathAt, planZooms, smoothPath, styleOf, toRecording, toVideo, ZOOM_DEPTHS, type Aspect, type Cut, type Project, type Zoom } from "./model.ts";
+import { Renderer } from "./render.ts";
+import { sceneAt } from "./scene.ts";
+
+
+// ---------------------------------------------------------------- state
+
+let r: Renderer | null = null;
+let o: Opened | null = null;
+let viewCtx: GPUCanvasContext | null = null;
+let dur = 0;
+let sel: { kind: "zoom" | "cut"; id: number } | null = null;
+let picking = false;
+const undoStack: string[] = [];
+const redoStack: string[] = [];
+let saveTimer = 0;
+let exporting = false;
+let cancelExport = false;
+let lastChoice: Choice = { format: "mp4", height: 1080, fps: 60 };
+let bgLib: string[] = [];
+let outLabel = "";
+let outPath = "";
+
+const P = (): Project => o!.ctx.project;
+const video = document.createElement("video");
+video.crossOrigin = "anonymous";
+video.preload = "auto";
+video.muted = true;
+video.playsInline = true;
+const sounds: Record<"system" | "mic", HTMLAudioElement | null> = { system: null, mic: null };
+
+const $ = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", html = ""): HTMLElementTagNameMap[K] => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (html) e.innerHTML = html;
+  return e;
+};
+const esc = (s: string): string => s.replace(/[<>&"]/g, (c) => `&#${c.charCodeAt(0)};`);
+
+const app = $("div", "ed");
+const head = $("header", "ed-head");
+const stage = $("section", "ed-stage");
+const view = $("canvas", "ed-view");
+const tag = $("span", "ed-tag");
+const side = $("aside", "ed-side");
+const tr = $("div", "ed-tr");
+const tl = $("section", "ed-tl");
+const tlInner = $("div", "ed-tl-inner");
+const popZoom = $("div", "ed-pop ed-pop-zoom");
+const popExport = $("div", "ed-pop ed-pop-export");
+const toast = $("div", "ed-toast");
+
+// ---------------------------------------------------------------- start
+
+async function boot(): Promise<void> {
+  document.body.className = "ed-body";
+  stage.append(view, tag);
+  tl.append(tlInner);
+  app.append(head, stage, side, tr, tl, popZoom, popExport, toast);
+  document.body.append(app);
+  if (!isTauri() && !demo) {
+    stage.innerHTML = `<p class="ed-empty">LuxCast</p>`;
+    return;
+  }
+  const v = await invoke<{ lang: string }>("app_view").catch(() => null);
+  setLang(v?.lang);
+  if (isTauri()) void getCurrentWindow().show();
+  r = await Renderer.create().catch(() => null);
+  if (!r) {
+    stage.innerHTML = `<p class="ed-empty">${esc(t("edNoGpu"))}</p>`;
+    return;
+  }
+  viewCtx = r.attach(view);
+  window.addEventListener("resize", () => {
+    layout();
+    paint();
+    paintTimeline();
+  });
+  window.addEventListener("keydown", keys);
+  window.addEventListener("pointerdown", (e) => {
+    const target = e.target as Element;
+    if (popZoom.classList.contains("on") && !popZoom.contains(target) && !target.closest?.(".ed-block") && !target.closest?.(".ed-view")) closePop();
+    if (popExport.classList.contains("on") && !popExport.contains(target) && !target.closest?.(".ed-export") && !exporting) popExport.classList.remove("on");
+  });
+  view.addEventListener("pointerdown", pickCentre);
+  video.addEventListener("seeked", paintAll);
+  video.addEventListener("pause", () => {
+    buildTransport();
+    syncSounds(false);
+  });
+  if (isTauri()) void listen<string>("luxcast://editor", (e) => void load(e.payload));
+  await load(null);
+}
+
+async function load(id: string | null): Promise<void> {
+  try {
+    await flushSave();
+    video.pause();
+    o = await open(id);
+  } catch (e) {
+    stage.innerHTML = `<p class="ed-empty">${esc(t("edNoRecording"))}: ${esc(String(e))}</p>`;
+    return;
+  }
+  setLang(o.info.lang);
+  bgLib = o.info.backgrounds;
+  outLabel = o.info.out_label;
+  outPath = o.info.out_path;
+  dur = o.info.meta.duration_ms / 1000;
+  undoStack.length = 0;
+  redoStack.length = 0;
+  sel = null;
+  closePop();
+  popExport.classList.remove("on");
+  const rid = o.info.id;
+  video.src = fileUrl(rid, "screen.mp4");
+  for (const k of ["system", "mic"] as const) {
+    sounds[k]?.pause();
+    sounds[k] = o.info.meta[k === "system" ? "system_audio" : "mic"] ? new Audio(fileUrl(rid, `${k}.wav`)) : null;
+    if (sounds[k]) sounds[k]!.crossOrigin = "anonymous";
+  }
+  setVolumes();
+  await new Promise<void>((res) => {
+    video.onloadeddata = () => res();
+    video.onerror = () => res();
+  });
+  await prepare(r!, o);
+  if (!stage.contains(view)) {
+    stage.innerHTML = "";
+    stage.append(view, tag);
+  }
+  buildHead();
+  buildSide();
+  buildTransport();
+  buildTimeline();
+  layout();
+  seek(keptRanges(P().cuts, dur)[0]?.[0] ?? 0);
+  void thumbs();
+  // a new project is saved at once (the planner's zooms are part of it)
+  if (!o.info.project) saveSoon();
+}
+
+// ---------------------------------------------------------------- saving and undo
+
+function snapshot(): void {
+  undoStack.push(JSON.stringify(P()));
+  if (undoStack.length > 80) undoStack.shift();
+  redoStack.length = 0;
+}
+
+/** After a change: saved soon, the preview and the parts redrawn. `look`: the style too. */
+function commit(look = false): void {
+  saveSoon(look);
+  paintAll();
+}
+
+function saveSoon(look = false): void {
+  const s = head.querySelector(".ed-saved");
+  if (s) s.textContent = t("edSaving");
+  window.clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(() => void flushSave(look), 500);
+}
+
+async function flushSave(look = false): Promise<void> {
+  window.clearTimeout(saveTimer);
+  saveTimer = 0;
+  if (!o) return;
+  await invoke("editor_save", { id: o.info.id, project: P() }).catch((e) => say(String(e), true));
+  if (look) await invoke("editor_style", { style: styleOf(P().look) }).catch(() => undefined);
+  const s = head.querySelector(".ed-saved");
+  if (s) s.textContent = t("edSaved");
+}
+
+function undo(back: boolean): void {
+  if (!o) return;
+  const from = back ? undoStack : redoStack;
+  const to = back ? redoStack : undoStack;
+  const prev = from.pop();
+  if (!prev) return;
+  to.push(JSON.stringify(P()));
+  o.ctx.project = JSON.parse(prev) as Project;
+  o.ctx.path = smoothPath(o.ctx.log.moves, P().look.cursorSmooth);
+  void background(P().look.bg).then((b) => {
+    r!.setBackground(b);
+    paint();
+  });
+  sel = null;
+  closePop();
+  buildSide();
+  buildTimeline();
+  layout();
+  commit(true);
+}
+
+// ---------------------------------------------------------------- the head
+
+function buildHead(): void {
+  const m = o!.info.meta;
+  head.innerHTML = "";
+  const left = $("div", "ed-head-left");
+  left.innerHTML = `<svg class="logo" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="#ede8e1" stroke-width="2.2" stroke-linecap="round"><path d="M2 8.5V6a2.5 2.5 0 0 1 2.5-2.5H7"/><path d="M17 3.5h2.5A2.5 2.5 0 0 1 22 6v2.5"/><path d="M22 15.5V18a2.5 2.5 0 0 1-2.5 2.5H17"/><path d="M7 20.5H4.5A2.5 2.5 0 0 1 2 18v-2.5"/></g><path d="M12 7.2c.25 2.4 2.1 4.3 4.6 4.8-2.5.5-4.35 2.4-4.6 4.8-.25-2.4-2.1-4.3-4.6-4.8 2.5-.5 4.35-2.4 4.6-4.8Z" fill="#e09d69"/></svg><b>LUXCAST</b>`;
+  const name = $("button", "ed-name");
+  name.type = "button";
+  name.textContent = P().name;
+  name.title = t("recRename");
+  name.addEventListener("click", () => {
+    const input = $("input", "ed-name-input") as HTMLInputElement;
+    input.value = P().name;
+    input.maxLength = 120;
+    let closed = false;
+    const done = (keep: boolean): void => {
+      if (closed) return;
+      closed = true;
+      const v = input.value.trim();
+      if (keep && v && v !== P().name) {
+        snapshot();
+        P().name = v;
+        commit();
+      }
+      buildHead();
+    };
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") done(true);
+      if (e.key === "Escape") done(false);
+    });
+    input.addEventListener("blur", () => done(true));
+    name.replaceWith(input);
+    input.focus();
+    input.select();
+  });
+  const meta = $("span", "ed-meta", `<b>${m.w}×${m.h}</b><span>${m.fps} fps</span>`);
+  left.append(name, meta);
+  const right = $("div", "ed-head-right");
+  const saved = $("span", "ed-saved", t("edSaved"));
+  const exp = $("button", "ed-btn paper ed-export", `${svg("export", 14)}<span>${t("edExport")}</span>`) as HTMLButtonElement;
+  exp.type = "button";
+  exp.addEventListener("click", () => {
+    if (popExport.classList.contains("on") && !exporting) popExport.classList.remove("on");
+    else if (!exporting) buildExport();
+  });
+  const win = (icon: string, title: string, f: () => void): HTMLButtonElement => {
+    const b = $("button", "ed-win", svg(icon, 10)) as HTMLButtonElement;
+    b.type = "button";
+    b.title = title;
+    b.addEventListener("click", f);
+    return b;
+  };
+  right.append(saved, exp, win("minus", t("minimize"), () => void getCurrentWindow().minimize()), win("area", t("edMaximize"), () => void getCurrentWindow().toggleMaximize()), win("close", t("edClose"), () => void flushSave().then(() => getCurrentWindow().close())));
+  head.append(left, right);
+  head.setAttribute("data-tauri-drag-region", "");
+  left.setAttribute("data-tauri-drag-region", "");
+}
+
+// ---------------------------------------------------------------- the preview
+
+/** The preview canvas fits the stage at the export's proportion. */
+function layout(): void {
+  if (!o) return;
+  const box = stage.getBoundingClientRect();
+  const [ow, oh] = outSize(P().look.aspect, 1080, o.info.meta);
+  const a = ow / oh;
+  let w = box.width - 40;
+  let h = w / a;
+  if (h > box.height - 40) {
+    h = box.height - 40;
+    w = h * a;
+  }
+  const dpr = devicePixelRatio || 1;
+  view.style.width = `${Math.round(w)}px`;
+  view.style.height = `${Math.round(h)}px`;
+  view.width = Math.max(2, Math.round(w * dpr));
+  view.height = Math.max(2, Math.round(h * dpr));
+}
+
+function paint(): void {
+  if (!o || !r || !viewCtx || video.readyState < 2) return;
+  const tt = video.currentTime;
+  r.draw(viewCtx, video, sceneAt(tt, view.width, view.height, o.ctx));
+  const cam = camera(tt, P().zooms, o.info.meta.w, o.info.meta.h, (at) => pathAt(o!.ctx.followPath, at * 1000));
+  if (cam.z > 1.01) {
+    tag.textContent = `${t("edZoom")} ${cam.z.toFixed(1).replace(".", ",")}×`;
+    const vr = view.getBoundingClientRect();
+    const sr = stage.getBoundingClientRect();
+    tag.style.left = `${vr.left - sr.left + 12}px`;
+    tag.style.top = `${vr.top - sr.top + 12}px`;
+    tag.classList.add("on");
+  } else tag.classList.remove("on");
+}
+
+function paintAll(): void {
+  paint();
+  paintTimeline();
+  paintTime();
+}
+
+/** A click on the preview while «Centre» is on: the zoom looks there. */
+function pickCentre(e: PointerEvent): void {
+  if (!picking || !sel || sel.kind !== "zoom" || !o) return;
+  const k = P().zooms.find((z) => z.id === sel!.id);
+  if (!k) return;
+  const vr = view.getBoundingClientRect();
+  const dpr = view.width / vr.width;
+  const px = (e.clientX - vr.left) * dpr;
+  const py = (e.clientY - vr.top) * dpr;
+  // frame px → recording px through the camera at this moment
+  const sc = sceneAt(video.currentTime, view.width, view.height, o.ctx);
+  const fx = (px - sc.frame.x) / sc.frame.w;
+  const fy = (py - sc.frame.y) / sc.frame.h;
+  snapshot();
+  k.cx = Math.round((sc.crop.x + fx * sc.crop.w) * o.info.meta.w);
+  k.cy = Math.round((sc.crop.y + fy * sc.crop.h) * o.info.meta.h);
+  k.follow = false;
+  k.auto = false;
+  picking = false;
+  view.classList.remove("pick");
+  commit();
+  openZoom(k);
+}
+
+// ---------------------------------------------------------------- playback
+
+function play(): void {
+  if (!o) return;
+  if (!video.paused) {
+    video.pause();
+    return;
+  }
+  const ranges = keptRanges(P().cuts, dur);
+  const end = ranges.length ? ranges[ranges.length - 1][1] : dur;
+  if (video.currentTime >= end - 0.05) seek(ranges[0]?.[0] ?? 0);
+  void video.play().then(() => {
+    syncSounds(true, true);
+    buildTransport();
+    const step = (): void => {
+      if (video.paused || !o) return;
+      const tt = video.currentTime;
+      const cut = cutAt(tt, P().cuts);
+      if (cut) {
+        if (cut.t1 >= dur - 0.02) {
+          video.pause();
+          return;
+        }
+        video.currentTime = cut.t1;
+        syncSounds(true, true);
+      } else if (tt >= end - 0.01) {
+        video.pause();
+        video.currentTime = end;
+        return;
+      } else syncSounds(true);
+      paintAll();
+      video.requestVideoFrameCallback(step);
+    };
+    video.requestVideoFrameCallback(step);
+  });
+}
+
+/** The two sound tracks follow the picture: started, stopped, pulled back when they drift. */
+function syncSounds(playing: boolean, force = false): void {
+  for (const a of [sounds.system, sounds.mic]) {
+    if (!a) continue;
+    if (!playing) {
+      a.pause();
+      continue;
+    }
+    if (force || Math.abs(a.currentTime - video.currentTime) > 0.12) a.currentTime = video.currentTime;
+    if (a.paused) void a.play().catch(() => undefined);
+  }
+}
+
+function setVolumes(): void {
+  if (!o) return;
+  const v = P().volume;
+  if (sounds.system) sounds.system.volume = Math.min(1, v.system);
+  if (sounds.mic) sounds.mic.volume = Math.min(1, v.mic);
+}
+
+function seek(tt: number): void {
+  const x = Math.min(Math.max(0, tt), dur);
+  video.currentTime = x;
+  for (const a of [sounds.system, sounds.mic]) if (a) a.currentTime = x;
+  paintTimeline();
+  paintTime();
+}
+
+// ---------------------------------------------------------------- the side panel
+
+function section(title: string): HTMLElement {
+  const s = $("div", "ed-sec", `<span class="micro">${esc(title)}</span>`);
+  side.append(s);
+  return s;
+}
+
+function slider(parent: HTMLElement, label: string, min: number, max: number, get: () => number, set: (v: number) => void, fmtV: (v: number) => string, opts: { off?: boolean; look?: boolean } = {}): void {
+  const row = $("div", `ed-row${opts.off ? " off" : ""}`);
+  const s = $("div", "ed-slider", "<i></i><b></b>");
+  const val = $("span", "ed-val");
+  const paintS = (): void => {
+    const k = (get() - min) / (max - min);
+    (s.querySelector("i") as HTMLElement).style.width = `${k * 100}%`;
+    (s.querySelector("b") as HTMLElement).style.left = `${k * 100}%`;
+    val.textContent = fmtV(get());
+  };
+  const at = (x: number): void => {
+    const b = s.getBoundingClientRect();
+    const k = Math.min(1, Math.max(0, (x - b.left) / b.width));
+    set(min + k * (max - min));
+    paintS();
+    paint();
+  };
+  s.addEventListener("pointerdown", (e) => {
+    snapshot();
+    s.setPointerCapture(e.pointerId);
+    at(e.clientX);
+    const mv = (ev: PointerEvent): void => at(ev.clientX);
+    const upf = (): void => {
+      s.removeEventListener("pointermove", mv);
+      s.removeEventListener("pointerup", upf);
+      commit(opts.look ?? true);
+    };
+    s.addEventListener("pointermove", mv);
+    s.addEventListener("pointerup", upf);
+  });
+  row.append($("span", "lbl", esc(label)), s, val);
+  parent.append(row);
+  paintS();
+}
+
+function toggle(parent: HTMLElement, label: string, get: () => boolean, set: (v: boolean) => void, after?: () => void): void {
+  const b = $("button", `ed-toggle${get() ? " on" : ""}`, `<span>${esc(label)}</span><i></i>`) as HTMLButtonElement;
+  b.type = "button";
+  b.setAttribute("aria-pressed", String(get()));
+  b.addEventListener("click", () => {
+    snapshot();
+    set(!get());
+    b.classList.toggle("on", get());
+    b.setAttribute("aria-pressed", String(get()));
+    after?.();
+    commit(true);
+  });
+  parent.append(b);
+}
+
+function segs<T extends string | number>(parent: HTMLElement, items: Array<[T, string]>, get: () => T, set: (v: T) => void): void {
+  const row = $("div", "ed-segs");
+  for (const [v, label] of items) {
+    const b = $("button", `ed-seg${get() === v ? " on" : ""}`, esc(label)) as HTMLButtonElement;
+    b.type = "button";
+    b.addEventListener("click", () => {
+      set(v);
+      row.querySelectorAll(".ed-seg").forEach((x) => x.classList.remove("on"));
+      b.classList.add("on");
+    });
+    row.append(b);
+  }
+  parent.append(row);
+}
+
+const pct = (v: number): string => `${Math.round(v * 100)}%`;
+const lang = (): "ru" | "en" => (document.documentElement.lang === "ru" ? "ru" : "en");
+
+function buildSide(): void {
+  if (!o) return;
+  side.innerHTML = "";
+  const look = (): Project["look"] => P().look;
+  // the background
+  const bg = section(t("edBg"));
+  let shown = look().bg.split(":")[0];
+  const sw = $("div", "ed-swatches");
+  const setBg = async (value: string): Promise<void> => {
+    snapshot();
+    look().bg = value;
+    r!.setBackground(await background(value));
+    paintSwatches();
+    commit(true);
+  };
+  const paintSwatches = (): void => {
+    sw.innerHTML = "";
+    const add = (value: string, style: string, title: string): void => {
+      const b = $("button", `ed-swatch${look().bg === value ? " on" : ""}`) as HTMLButtonElement;
+      b.type = "button";
+      b.title = title;
+      b.style.background = style;
+      b.addEventListener("click", () => void setBg(value));
+      sw.append(b);
+    };
+    if (shown === "gradient") for (const g of GRADIENTS) add(`gradient:${g.id}`, `linear-gradient(135deg, ${g.a}, ${g.b})`, g[lang()]);
+    if (shown === "color") for (const c of COLORS) add(`color:${c.id}`, c.c, c[lang()]);
+    if (shown === "image") {
+      for (const n of bgLib) add(`image:${n}`, `center / cover url("${bgUrl(n)}")`, n);
+      const plus = $("button", "ed-swatch plus", svg("plus", 14)) as HTMLButtonElement;
+      plus.type = "button";
+      plus.title = t("edAddImage");
+      plus.addEventListener("click", () => {
+        void invoke<string | null>("bg_add")
+          .then((n) => {
+            if (!n) return;
+            bgLib = [n, ...bgLib.filter((x) => x !== n)];
+            void setBg(`image:${n}`);
+          })
+          .catch((e) => say(String(e), true));
+      });
+      sw.append(plus);
+    }
+  };
+  segs(bg, [["gradient", t("edGradient")], ["color", t("edColor")], ["image", t("edImage")]] as Array<[string, string]>, () => shown, (v) => {
+    shown = v;
+    paintSwatches();
+  });
+  bg.append(sw);
+  paintSwatches();
+  // the frame
+  const fr = section(t("edFrame"));
+  slider(fr, t("edPadding"), 0, 0.2, () => look().padding, (v) => (look().padding = v), pct);
+  slider(fr, t("edRadius"), 0, 40, () => look().radius, (v) => (look().radius = Math.round(v)), (v) => `${Math.round(v)}`);
+  slider(fr, t("edShadow"), 0, 1, () => look().shadow, (v) => (look().shadow = v), pct);
+  // the cursor
+  const cu = section(t("edCursor"));
+  const noCursor = !o.ctx.log.moves.length;
+  toggle(cu, t("edCursorShow"), () => look().cursorShow, (v) => (look().cursorShow = v));
+  slider(cu, t("edCursorSize"), 0.5, 3, () => look().cursorSize, (v) => (look().cursorSize = v), (v) => `${v.toFixed(1).replace(".", ",")}×`, { off: noCursor });
+  slider(
+    cu,
+    t("edCursorSmooth"),
+    0,
+    1,
+    () => look().cursorSmooth,
+    (v) => {
+      look().cursorSmooth = v;
+      o!.ctx.path = smoothPath(o!.ctx.log.moves, v);
+    },
+    pct,
+    { off: noCursor },
+  );
+  toggle(cu, t("edClickRing"), () => look().clickRing, (v) => (look().clickRing = v));
+  toggle(cu, t("edClickBounce"), () => look().clickBounce, (v) => (look().clickBounce = v));
+  toggle(cu, t("edCursorHide"), () => look().cursorHide, (v) => (look().cursorHide = v));
+  // the zoom
+  const zo = section(t("edZoom"));
+  zo.append($("span", "ed-note", esc(t("edZoomDepth"))));
+  segs(zo, ZOOM_DEPTHS.map((d) => [d, `${String(d).replace(".", ",")}×`] as [number, string]), () => look().zoomDepth, (v) => {
+    snapshot();
+    look().zoomDepth = v;
+    commit(true);
+  });
+  const again = $("button", "ed-link", esc(t("edZoomAgain"))) as HTMLButtonElement;
+  again.type = "button";
+  again.addEventListener("click", () => {
+    snapshot();
+    const planned = planZooms(o!.ctx.log, o!.info.meta.w, o!.info.meta.h, dur, look().zoomDepth, P().cuts);
+    // the zooms made by hand stay; the auto ones are made anew
+    P().zooms = [...P().zooms.filter((z) => !z.auto), ...planned.map((z, i) => ({ ...z, id: Date.now() + i }))].sort((a, b) => a.t0 - b.t0);
+    P().autoDone = true;
+    if (!planned.length) say(t("edZoomNone"));
+    buildTimeline();
+    commit();
+  });
+  zo.append(again, $("p", "ed-note", esc(t("edZoomLine"))));
+  // the sound
+  const so = section(t("edSound"));
+  slider(
+    so,
+    t("systemAudio"),
+    0,
+    2,
+    () => P().volume.system,
+    (v) => {
+      P().volume.system = v;
+      setVolumes();
+    },
+    pct,
+    { off: !o.info.meta.system_audio, look: false },
+  );
+  if (!o.info.meta.system_audio) so.append($("p", "ed-note", `${esc(t("systemAudio"))}: ${esc(t("edNotRecorded"))}`));
+  slider(
+    so,
+    t("mic"),
+    0,
+    2,
+    () => P().volume.mic,
+    (v) => {
+      P().volume.mic = v;
+      setVolumes();
+    },
+    pct,
+    { off: !o.info.meta.mic, look: false },
+  );
+  if (!o.info.meta.mic) so.append($("p", "ed-note", `${esc(t("mic"))}: ${esc(t("edNotRecorded"))}`));
+  // the format
+  const fo = section(t("edFormat"));
+  segs(fo, [["auto", t("edAsIs")], ["16:9", "16:9"], ["9:16", "9:16"], ["1:1", "1:1"], ["4:3", "4:3"]] as Array<[Aspect, string]>, () => look().aspect, (v) => {
+    snapshot();
+    look().aspect = v;
+    layout();
+    commit(true);
+  });
+}
+
+// ---------------------------------------------------------------- the transport
+
+const fmt = (s: number): string => {
+  const m = Math.floor(s / 60);
+  const sec = s - m * 60;
+  return `${String(m).padStart(2, "0")}:${sec.toFixed(1).padStart(4, "0").replace(".", ",")}`;
+};
+
+function buildTransport(): void {
+  tr.innerHTML = "";
+  const pl = $("button", "ed-play", svg(video.paused ? "play" : "pause", 13)) as HTMLButtonElement;
+  pl.type = "button";
+  pl.title = "SPACE";
+  pl.addEventListener("click", play);
+  const time = $("span", "ed-time");
+  const tool = (icon: string, label: string, keyName: string, f: () => void, disabled = false): HTMLButtonElement => {
+    const b = $("button", "ed-tool", `${svg(icon, 13)}<span>${esc(label)}</span><kbd>${keyName}</kbd>`) as HTMLButtonElement;
+    b.type = "button";
+    b.disabled = disabled;
+    b.addEventListener("click", f);
+    return b;
+  };
+  tr.append(pl, time, $("span", "grow"), tool("zoom", t("edAddZoom"), "Z", addZoomHere), tool("cut", t("edAddCut"), "X", addCutHere), tool("undo", t("edUndo"), "CTRL+Z", () => undo(true), !undoStack.length), tool("redo", t("edRedo"), "CTRL+Y", () => undo(false), !redoStack.length));
+  paintTime();
+}
+
+function paintTime(): void {
+  const time = tr.querySelector(".ed-time");
+  if (!time || !o) return;
+  time.innerHTML = `${fmt(toVideo(video.currentTime, P().cuts, dur))} <span>/ ${fmt(outDuration(P().cuts, dur))}</span>`;
+  const tools = tr.querySelectorAll<HTMLButtonElement>(".ed-tool");
+  if (tools[2]) tools[2].disabled = !undoStack.length;
+  if (tools[3]) tools[3].disabled = !redoStack.length;
+}
+
+function addZoomHere(): void {
+  if (!o) return;
+  const tt = video.currentTime;
+  const p = pathAt(o.ctx.path, tt * 1000) ?? [o.info.meta.w / 2, o.info.meta.h / 2];
+  snapshot();
+  const z: Zoom = { id: Date.now(), t0: tt, t1: Math.min(dur, tt + 2.5), z: P().look.zoomDepth, cx: p[0], cy: p[1], follow: false, auto: false };
+  P().zooms = [...P().zooms, z].sort((a, b) => a.t0 - b.t0);
+  sel = { kind: "zoom", id: z.id };
+  buildTimeline();
+  commit();
+}
+
+function addCutHere(): void {
+  if (!o) return;
+  const tt = video.currentTime;
+  snapshot();
+  const c: Cut = { id: Date.now(), t0: tt, t1: Math.min(dur, tt + 1) };
+  P().cuts = normalizeCuts([...P().cuts, c], dur);
+  sel = null;
+  buildTimeline();
+  commit();
+}
+
+// ---------------------------------------------------------------- the timeline
+
+const ROWS = { ruler: [0, 28], video: [32, 56], zoom: [94, 40], cut: [140, 40] } as const;
+
+function xOf(tt: number): number {
+  return (tt / Math.max(0.001, dur)) * tlInner.clientWidth;
+}
+function tOf(clientX: number): number {
+  const b = tlInner.getBoundingClientRect();
+  return Math.min(dur, Math.max(0, ((clientX - b.left) / b.width) * dur));
+}
+
+function buildTimeline(): void {
+  tlInner.innerHTML = "";
+  if (!o) return;
+  const ruler = $("div", "ed-ruler");
+  ruler.style.top = `${ROWS.ruler[0]}px`;
+  ruler.style.height = `${ROWS.ruler[1]}px`;
+  const scrub = (e: PointerEvent, el: HTMLElement): void => {
+    el.setPointerCapture(e.pointerId);
+    seek(tOf(e.clientX));
+    const mv = (ev: PointerEvent): void => seek(tOf(ev.clientX));
+    const upf = (): void => {
+      el.removeEventListener("pointermove", mv);
+      el.removeEventListener("pointerup", upf);
+      paint();
+    };
+    el.addEventListener("pointermove", mv);
+    el.addEventListener("pointerup", upf);
+  };
+  ruler.addEventListener("pointerdown", (e) => scrub(e, ruler));
+  const track = (row: readonly [number, number], name: string, cls: string): HTMLElement => {
+    const el = $("div", `ed-track ${cls}`, `<span class="tname">${esc(name)}</span>`);
+    el.style.top = `${row[0]}px`;
+    el.style.height = `${row[1]}px`;
+    tlInner.append(el);
+    return el;
+  };
+  tlInner.append(ruler);
+  const vt = track(ROWS.video, "", "video");
+  vt.append($("div", "ed-thumbs"));
+  vt.addEventListener("pointerdown", (e) => scrub(e, vt));
+  const zt = track(ROWS.zoom, t("edTrackZoom"), "zoom");
+  const ct = track(ROWS.cut, t("edTrackCut"), "cut");
+  for (const [el, kind] of [
+    [zt, "zoom"],
+    [ct, "cut"],
+  ] as const)
+    el.addEventListener("pointerdown", (e) => {
+      if ((e.target as Element).closest(".ed-block")) return;
+      newBlock(e, el, kind);
+    });
+  tlInner.append($("div", "ed-head-line"));
+  paintThumbsBack();
+  paintTimeline();
+}
+
+/** Ticks, the blocks, the cut shading and the playhead at their places. */
+function paintTimeline(): void {
+  if (!o || !tlInner.firstChild) return;
+  const ruler = tlInner.querySelector<HTMLElement>(".ed-ruler")!;
+  const w = tlInner.clientWidth;
+  if (ruler.dataset.w !== String(w) || ruler.dataset.d !== String(dur)) {
+    ruler.dataset.w = String(w);
+    ruler.dataset.d = String(dur);
+    ruler.innerHTML = "";
+    const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300];
+    const step = steps.find((s) => (s / Math.max(0.001, dur)) * w >= 70) ?? 600;
+    for (let s = 0; s <= dur + 1e-6; s += step) {
+      const x = xOf(s);
+      const label = $("span", "", fmt(s).replace(/,\d$/, ""));
+      label.style.left = `${x}px`;
+      const tick = $("i");
+      tick.style.left = `${x}px`;
+      ruler.append(label, tick);
+    }
+  }
+  // the cut pieces shaded over the picture
+  const vt = tlInner.querySelector<HTMLElement>(".ed-track.video")!;
+  vt.querySelectorAll(".ed-shade").forEach((e) => e.remove());
+  for (const c of P().cuts) {
+    const s = $("div", "ed-shade");
+    s.style.left = `${xOf(c.t0)}px`;
+    s.style.width = `${Math.max(2, xOf(c.t1) - xOf(c.t0))}px`;
+    vt.append(s);
+  }
+  for (const kind of ["zoom", "cut"] as const) {
+    const trackEl = tlInner.querySelector<HTMLElement>(`.ed-track.${kind}`)!;
+    trackEl.querySelectorAll(".ed-block").forEach((e) => e.remove());
+    const items: Array<Zoom | Cut> = kind === "zoom" ? P().zooms : P().cuts;
+    for (const it of items) {
+      const z = kind === "zoom" ? (it as Zoom) : null;
+      const b = $("div", `ed-block ${kind}${z?.auto ? " auto" : ""}${sel?.kind === kind && sel.id === it.id ? " sel" : ""}`);
+      b.style.left = `${xOf(it.t0)}px`;
+      b.style.width = `${Math.max(10, xOf(it.t1) - xOf(it.t0))}px`;
+      b.innerHTML = z ? `${svg("zoom", 11)}<span>${String(z.z).replace(".", ",")}×${z.follow ? " ↝" : ""}</span>` : `${svg("cut", 11)}<span>${(it.t1 - it.t0).toFixed(1).replace(".", ",")}</span>`;
+      b.addEventListener("pointerdown", (e) => dragBlock(e, b, kind, it));
+      trackEl.append(b);
+    }
+  }
+  const line = tlInner.querySelector<HTMLElement>(".ed-head-line")!;
+  line.style.left = `${xOf(video.currentTime)}px`;
+}
+
+/** Dragging on an empty part of a track: a new zoom or cut there (a click makes a 2.5 s zoom or a 1 s cut). */
+function newBlock(e: PointerEvent, el: HTMLElement, kind: "zoom" | "cut"): void {
+  if (!o) return;
+  el.setPointerCapture(e.pointerId);
+  const t0 = tOf(e.clientX);
+  snapshot();
+  const p = pathAt(o.ctx.path, t0 * 1000) ?? [o.info.meta.w / 2, o.info.meta.h / 2];
+  const id = Date.now();
+  const make = (t1: number): void => {
+    const [a, b] = t1 >= t0 ? [t0, t1] : [t1, t0];
+    if (kind === "zoom") {
+      const rest = P().zooms.filter((z) => z.id !== id);
+      P().zooms = [...rest, { id, t0: a, t1: b, z: P().look.zoomDepth, cx: p[0], cy: p[1], follow: false, auto: false }].sort((x, y) => x.t0 - y.t0);
+    } else {
+      const rest = P().cuts.filter((c) => c.id !== id);
+      P().cuts = [...rest, { id, t0: a, t1: b }].sort((x, y) => x.t0 - y.t0);
+    }
+    paintTimeline();
+  };
+  let moved = false;
+  const mv = (ev: PointerEvent): void => {
+    if (Math.abs(ev.clientX - e.clientX) > 3) moved = true;
+    if (moved) make(tOf(ev.clientX));
+  };
+  const upf = (ev: PointerEvent): void => {
+    el.removeEventListener("pointermove", mv);
+    el.removeEventListener("pointerup", upf);
+    if (!moved) make(Math.min(dur, t0 + (kind === "zoom" ? 2.5 : 1)));
+    else make(tOf(ev.clientX));
+    if (kind === "cut") P().cuts = normalizeCuts(P().cuts, dur);
+    else P().zooms = P().zooms.filter((z) => z.t1 - z.t0 >= 0.3);
+    sel = kind === "zoom" && P().zooms.some((z) => z.id === id) ? { kind, id } : null;
+    paintTimeline();
+    commit();
+  };
+  el.addEventListener("pointermove", mv);
+  el.addEventListener("pointerup", upf);
+}
+
+/** A block: drag its body to move it, its edges to stretch it; a click opens it. */
+function dragBlock(e: PointerEvent, el: HTMLElement, kind: "zoom" | "cut", it: Zoom | Cut): void {
+  e.stopPropagation();
+  const b = el.getBoundingClientRect();
+  const edge = e.clientX - b.left < 8 ? "l" : b.right - e.clientX < 8 ? "r" : "m";
+  const start = { t0: it.t0, t1: it.t1 };
+  const x0 = e.clientX;
+  let moved = false;
+  el.setPointerCapture(e.pointerId);
+  const mv = (ev: PointerEvent): void => {
+    const dt = ((ev.clientX - x0) / tlInner.clientWidth) * dur;
+    if (!moved && Math.abs(ev.clientX - x0) > 3) {
+      moved = true;
+      snapshot();
+    }
+    if (!moved) return;
+    if (edge === "l") it.t0 = Math.min(start.t1 - 0.3, Math.max(0, start.t0 + dt));
+    else if (edge === "r") it.t1 = Math.max(start.t0 + 0.3, Math.min(dur, start.t1 + dt));
+    else {
+      const len = start.t1 - start.t0;
+      it.t0 = Math.min(dur - len, Math.max(0, start.t0 + dt));
+      it.t1 = it.t0 + len;
+    }
+    if (kind === "zoom") (it as Zoom).auto = false;
+    paintTimeline();
+    paint();
+  };
+  const upf = (): void => {
+    el.removeEventListener("pointermove", mv);
+    el.removeEventListener("pointerup", upf);
+    if (moved) {
+      if (kind === "cut") P().cuts = normalizeCuts(P().cuts, dur);
+      else P().zooms.sort((a, c) => a.t0 - c.t0);
+      commit();
+      return;
+    }
+    sel = { kind, id: it.id };
+    paintTimeline();
+    if (kind === "zoom") openZoom(it as Zoom);
+    else openCut(it as Cut);
+  };
+  el.addEventListener("pointermove", mv);
+  el.addEventListener("pointerup", upf);
+}
+
+function placePop(pop: HTMLElement, anchor: Element): void {
+  const a = anchor.getBoundingClientRect();
+  pop.classList.add("on");
+  const w = pop.offsetWidth;
+  const h = pop.offsetHeight;
+  pop.style.left = `${Math.min(innerWidth - w - 12, Math.max(12, a.left + a.width / 2 - w / 2))}px`;
+  pop.style.top = `${Math.max(12, a.top - h - 10)}px`;
+}
+
+function closePop(): void {
+  popZoom.classList.remove("on");
+  picking = false;
+  view.classList.remove("pick");
+}
+
+function openZoom(k: Zoom): void {
+  popZoom.innerHTML = `<span class="micro">${esc(t("edZoomPop"))}</span>`;
+  popZoom.append($("span", "ed-note", esc(t("edDepth"))));
+  segs(popZoom, ZOOM_DEPTHS.map((d) => [d, `${String(d).replace(".", ",")}×`] as [number, string]), () => k.z, (v) => {
+    snapshot();
+    k.z = v;
+    k.auto = false;
+    paintTimeline();
+    commit();
+  });
+  toggle(popZoom, t("edFollow"), () => k.follow, (v) => {
+    k.follow = v;
+    k.auto = false;
+  }, () => paintTimeline());
+  const centre = $("button", "ed-link", esc(t("edCentre"))) as HTMLButtonElement;
+  centre.type = "button";
+  centre.addEventListener("click", () => {
+    picking = true;
+    view.classList.add("pick");
+    seek((k.t0 + k.t1) / 2);
+  });
+  const actions = $("div", "ed-pop-actions");
+  const del = $("button", "ed-btn line", `${svg("trash", 14)}<span>${esc(t("edDelete"))}</span>`) as HTMLButtonElement;
+  del.type = "button";
+  del.addEventListener("click", () => {
+    snapshot();
+    P().zooms = P().zooms.filter((z) => z.id !== k.id);
+    sel = null;
+    closePop();
+    paintTimeline();
+    commit();
+  });
+  actions.append(del);
+  popZoom.append(centre, actions);
+  placePop(popZoom, tlInner.querySelector(".ed-block.zoom.sel") ?? tlInner);
+}
+
+function openCut(c: Cut): void {
+  popZoom.innerHTML = `<span class="micro">${esc(t("edCutPop"))}</span><p class="ed-note">${fmt(c.t0)} – ${fmt(c.t1)}</p>`;
+  const actions = $("div", "ed-pop-actions");
+  const back = $("button", "ed-btn line", `${svg("undo", 14)}<span>${esc(t("edRestore"))}</span>`) as HTMLButtonElement;
+  back.type = "button";
+  back.addEventListener("click", () => {
+    snapshot();
+    P().cuts = P().cuts.filter((x) => x.id !== c.id);
+    sel = null;
+    closePop();
+    paintTimeline();
+    commit();
+  });
+  actions.append(back);
+  popZoom.append(actions);
+  placePop(popZoom, tlInner.querySelector(".ed-block.cut.sel") ?? tlInner);
+}
+
+function deleteSelected(): void {
+  if (!sel) return;
+  snapshot();
+  if (sel.kind === "zoom") P().zooms = P().zooms.filter((z) => z.id !== sel!.id);
+  else P().cuts = P().cuts.filter((c) => c.id !== sel!.id);
+  sel = null;
+  closePop();
+  paintTimeline();
+  commit();
+}
+
+/** Frames along the picture's track (a second, hidden video seeks through the recording). */
+let thumbUrls: string[] = [];
+async function thumbs(): Promise<void> {
+  if (!o) return;
+  const id = o.info.id;
+  const v = document.createElement("video");
+  v.crossOrigin = "anonymous";
+  v.muted = true;
+  v.preload = "auto";
+  v.src = fileUrl(id, "screen.mp4");
+  await new Promise<void>((res) => {
+    v.onloadeddata = () => res();
+    v.onerror = () => res();
+  });
+  const n = 14;
+  const c = document.createElement("canvas");
+  c.height = 56;
+  c.width = Math.max(2, Math.round((56 * o.info.meta.w) / o.info.meta.h));
+  const g = c.getContext("2d")!;
+  const urls: string[] = [];
+  for (let i = 0; i < n; i++) {
+    v.currentTime = ((i + 0.5) / n) * dur;
+    await new Promise<void>((res) => {
+      v.onseeked = () => res();
+      window.setTimeout(res, 1500);
+    });
+    g.drawImage(v, 0, 0, c.width, c.height);
+    urls.push(c.toDataURL("image/jpeg", 0.6));
+  }
+  v.removeAttribute("src");
+  v.load();
+  if (o?.info.id !== id) return;
+  thumbUrls = urls;
+  paintThumbsBack();
+}
+
+function paintThumbsBack(): void {
+  const box = tlInner.querySelector(".ed-thumbs");
+  if (box) box.innerHTML = thumbUrls.map((u) => `<img src="${u}" alt="" draggable="false">`).join("");
+}
+
+// ---------------------------------------------------------------- the export (И-09)
+
+function buildExport(): void {
+  if (!o) return;
+  popExport.innerHTML = `<span class="micro">${esc(t("exTitle"))}</span>`;
+  const choice = lastChoice;
+  const row = (label: string): HTMLElement => {
+    const el = $("div", "", `<span class="ed-note">${esc(label)}</span>`);
+    popExport.append(el);
+    return el;
+  };
+  segs(row(t("exFormat")), [["mp4", "MP4"], ["gif", "GIF"]] as Array<["mp4" | "gif", string]>, () => choice.format, (v) => {
+    choice.format = v;
+    if (v === "gif") {
+      choice.height = 480;
+      choice.fps = 15;
+    } else {
+      choice.height = 1080;
+      choice.fps = 60;
+    }
+    buildExport();
+  });
+  const src = outSize(P().look.aspect, o.info.meta.h, o.info.meta)[1];
+  const sizes: Array<[number, string]> = choice.format === "gif" ? [[360, "360p"], [480, "480p"], [720, "720p"]] : [[720, "720p"], [1080, "1080p"], [1440, "1440p"], ...(src === 720 || src === 1080 || src === 1440 ? [] : ([[src, t("exSource")]] as Array<[number, string]>))];
+  segs(row(t("exSize")), sizes, () => choice.height, (v) => (choice.height = v));
+  segs(row(t("exFps")), (choice.format === "gif" ? [10, 15, 24] : [30, 60]).map((f) => [f, String(f)] as [number, string]), () => choice.fps, (v) => (choice.fps = v));
+  const where = $("p", "ed-note", `${esc(t("exWhere"))}: ${esc(outLabel)}`);
+  where.title = outPath;
+  const actions = $("div", "ed-pop-actions");
+  const go = $("button", "ed-btn paper", `<span>${esc(t("exSave"))}</span><kbd>ENTER</kbd>`) as HTMLButtonElement;
+  go.type = "button";
+  go.addEventListener("click", () => void startExport(choice));
+  actions.append(go);
+  popExport.append(where, actions);
+  popExport.classList.add("on");
+}
+
+async function startExport(choice: Choice): Promise<void> {
+  if (!o || !r || exporting) return;
+  lastChoice = { ...choice };
+  await flushSave();
+  exporting = true;
+  cancelExport = false;
+  video.pause();
+  const total = outDuration(P().cuts, dur);
+  popExport.innerHTML = `<span class="micro">${esc(t("exTitle"))}</span><div class="ed-progress"><span>${esc(t("exSaving"))} ${choice.format.toUpperCase()}</span><b class="pct">0%</b></div><div class="ed-bar"><i style="width:0"></i></div><div class="ed-progress"><span class="left"></span><span></span></div>`;
+  const actions = $("div", "ed-pop-actions");
+  const cancel = $("button", "ed-btn line", `<span>${esc(t("exCancel"))}</span><kbd>ESC</kbd>`) as HTMLButtonElement;
+  cancel.type = "button";
+  cancel.addEventListener("click", () => (cancelExport = true));
+  actions.append(cancel);
+  popExport.append(actions);
+  popExport.classList.add("on");
+  const started = performance.now();
+  const progress = (p: number): void => {
+    popExport.querySelector<HTMLElement>(".ed-bar i")!.style.width = `${Math.round(p * 100)}%`;
+    popExport.querySelector(".pct")!.textContent = `${Math.round(p * 100)}%`;
+    const el = (performance.now() - started) / 1000;
+    if (p > 0.03) popExport.querySelector(".left")!.textContent = t("exLeft", fmt(Math.max(0, (el / p) * (1 - p))).replace(/,\d$/, ""));
+  };
+  try {
+    const done = await runExport(r, o.ctx, o.info.id, choice, progress, () => cancelExport);
+    popExport.innerHTML = `<span class="micro">${esc(t("exTitle"))}</span><div class="ed-done"><b>${esc(t("exDone"))}</b><span>${esc(done.path)}</span><span>${esc(t("exLength", fmt(total).replace(/,\d$/, ""), fmtSize(done.bytes)))}</span></div>`;
+    const a = $("div", "ed-pop-actions");
+    const openB = $("button", "ed-btn paper", esc(t("exOpen"))) as HTMLButtonElement;
+    openB.type = "button";
+    openB.addEventListener("click", () => void invoke("open_path", { path: done.path }).catch((e) => say(String(e), true)));
+    const show = $("button", "ed-btn line", esc(t("exShow"))) as HTMLButtonElement;
+    show.type = "button";
+    show.addEventListener("click", () => void invoke("reveal_path", { path: done.path }).catch((e) => say(String(e), true)));
+    const again = $("button", "ed-link", esc(t("exAgain"))) as HTMLButtonElement;
+    again.type = "button";
+    again.addEventListener("click", buildExport);
+    a.append(openB, show, again);
+    popExport.append(a);
+  } catch (e) {
+    const msg = String(e instanceof Error ? e.message : e);
+    if (msg !== "cancel") say(`${t("exFailed")}: ${msg}`, true);
+    buildExport();
+  } finally {
+    exporting = false;
+    paint();
+  }
+}
+
+// ---------------------------------------------------------------- keys and toasts
+
+function keys(e: KeyboardEvent): void {
+  if ((e.target as Element).closest?.("input, textarea")) return;
+  if (e.key === "Escape") {
+    if (exporting) cancelExport = true;
+    else if (popExport.classList.contains("on")) popExport.classList.remove("on");
+    else closePop();
+    return;
+  }
+  if (!o) return;
+  if (e.ctrlKey && (e.code === "KeyZ" || e.code === "KeyY")) {
+    e.preventDefault();
+    undo(e.code === "KeyZ" && !e.shiftKey);
+    return;
+  }
+  if (e.ctrlKey && e.code === "KeyE") {
+    e.preventDefault();
+    if (!exporting) buildExport();
+    return;
+  }
+  if (e.ctrlKey || e.altKey || e.metaKey) return;
+  if (e.key === "Enter" && popExport.classList.contains("on") && !exporting) {
+    e.preventDefault();
+    void startExport(lastChoice);
+    return;
+  }
+  if (e.code === "Space") {
+    e.preventDefault();
+    play();
+  } else if (e.code === "KeyZ") addZoomHere();
+  else if (e.code === "KeyX") addCutHere();
+  else if (e.key === "Delete" || e.key === "Backspace") deleteSelected();
+  else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    e.preventDefault();
+    const step = e.shiftKey ? 1 : 1 / (o.info.meta.fps || 60);
+    seek(video.currentTime + (e.key === "ArrowLeft" ? -step : step));
+  } else if (e.key === "Home") seek(toRecording(0, P().cuts, dur));
+  else if (e.key === "End") seek(dur);
+}
+
+function say(text: string, err = false): void {
+  toast.className = `ed-toast on${err ? " err" : ""}`;
+  toast.textContent = text;
+  window.clearTimeout(Number(toast.dataset.t));
+  toast.dataset.t = String(window.setTimeout(() => toast.classList.remove("on"), 4200));
+}
+
+// ---------------------------------------------------------------- go (last: everything above is defined)
+
+const q = new URLSearchParams(location.search);
+if (q.has("selftest")) void import("./selftest.ts").then((m) => m.run(q.get("selftest") ?? "gpu", q.get("id")));
+else void boot();

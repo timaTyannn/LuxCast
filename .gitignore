@@ -20,3 +20,6 @@ Thumbs.db
 
 # local tooling
 .claude/
+
+# a recording folder to look at the editor in a browser (bun run dev, editor.html?demo=/demo/rec)
+demo/

@@ -108,9 +108,9 @@ export interface Project {
 }
 
 export const DEFAULT_LOOK: Look = {
-  bg: "gradient:dusk",
-  padding: 0.07,
-  radius: 14,
+  bg: "gradient:steel",
+  padding: 0.08,
+  radius: 16,
   shadow: 0.6,
   cursorSize: 1.4,
   cursorSmooth: 0.5,

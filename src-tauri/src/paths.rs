@@ -4,6 +4,10 @@
 use std::path::PathBuf;
 
 fn under(var: &str, fallback: &str) -> PathBuf {
+    // the developers' checks keep everything in a folder of their own (LUXCAST_HOME)
+    if let Some(home) = std::env::var_os("LUXCAST_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(home).join(if var == "APPDATA" { "data" } else { "local" });
+    }
     match std::env::var_os(var).filter(|v| !v.is_empty()) {
         Some(base) => PathBuf::from(base).join("LuxCast"),
         None => std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join(fallback))).unwrap_or_else(|| PathBuf::from(fallback)),

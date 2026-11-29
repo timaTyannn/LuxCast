@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-export-gif-frame"
+description = "Enables the export_gif_frame command without any pre-configured scope."
+commands.allow = ["export_gif_frame"]
+
+[[permission]]
+identifier = "deny-export-gif-frame"
+description = "Denies the export_gif_frame command without any pre-configured scope."
+commands.deny = ["export_gif_frame"]

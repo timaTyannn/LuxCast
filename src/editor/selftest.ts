@@ -1,0 +1,65 @@
+/**
+ * Checks of the editor's ground in the real WebView2, run by `LuxCast.exe --selftest gpu` in a hidden
+ * window: WebGPU (the adapter, external video textures), WebCodecs (H.264 decode and encode on the video
+ * card). The report goes to the shell, which prints it and ends.
+ */
+import { invoke } from "@tauri-apps/api/core";
+import { runExport } from "./exporter.ts";
+import { open, prepare } from "./load.ts";
+import { Renderer } from "./render.ts";
+
+export async function run(what: string, id: string | null): Promise<void> {
+  const report: Record<string, unknown> = { what, id, ua: navigator.userAgent };
+  if (what === "export") {
+    try {
+      const r = await Renderer.create();
+      if (!r) throw new Error("no WebGPU");
+      const o = await open(id);
+      report.zooms = o.ctx.project.zooms.length;
+      report.cursorShapes = o.ctx.cells.size;
+      await prepare(r, o);
+      for (const choice of [{ format: "mp4", height: 1080, fps: 60 }, { format: "gif", height: 360, fps: 15 }] as const) {
+        report[choice.format] = await runExport(r, o.ctx, o.info.id, choice, () => undefined, () => false);
+      }
+      // with a cut in the middle and another look
+      o.ctx.project.cuts = [{ id: 1, t0: 1, t1: 2 }];
+      o.ctx.project.look.aspect = "1:1";
+      report.cut = await runExport(r, o.ctx, o.info.id, { format: "mp4", height: 720, fps: 30 }, () => undefined, () => false);
+    } catch (e) {
+      report.error = String(e instanceof Error ? `${e.name}: ${e.message}` : e);
+    }
+    await invoke("selftest_report", { report });
+    return;
+  }
+  try {
+    const gpu = navigator.gpu;
+    report.webgpu = !!gpu;
+    if (gpu) {
+      const adapter = await gpu.requestAdapter({ powerPreference: "high-performance" });
+      report.adapter = adapter ? { info: adapter.info ? { vendor: adapter.info.vendor, architecture: adapter.info.architecture, description: adapter.info.description } : null, features: [...adapter.features].slice(0, 20), maxTexture2D: adapter.limits.maxTextureDimension2D } : null;
+      if (adapter) {
+        const device = await adapter.requestDevice();
+        report.importExternalTexture = typeof device.importExternalTexture === "function";
+        report.canvasFormat = gpu.getPreferredCanvasFormat();
+        device.destroy();
+      }
+    }
+    report.videoEncoder = "VideoEncoder" in window;
+    report.videoDecoder = "VideoDecoder" in window;
+    if ("VideoEncoder" in window) {
+      for (const [name, codec, w, h] of [["1080p60 hw", "avc1.640028", 1920, 1080], ["4k hw", "avc1.640033", 3840, 2160]] as Array<[string, string, number, number]>) {
+        const r = await VideoEncoder.isConfigSupported({ codec, width: w, height: h, bitrate: 20_000_000, framerate: 60, hardwareAcceleration: "prefer-hardware", avc: { format: "annexb" } });
+        report[`encode ${name}`] = r.supported;
+      }
+      const d = await VideoDecoder.isConfigSupported({ codec: "avc1.640028", codedWidth: 1920, codedHeight: 1080, hardwareAcceleration: "prefer-hardware" });
+      report["decode 1080p hw"] = d.supported;
+    }
+    if ("AudioEncoder" in window) {
+      const a = await AudioEncoder.isConfigSupported({ codec: "mp4a.40.2", sampleRate: 48000, numberOfChannels: 2, bitrate: 192000 });
+      report["aac encode"] = a.supported;
+    }
+  } catch (e) {
+    report.error = String(e);
+  }
+  await invoke("selftest_report", { report });
+}

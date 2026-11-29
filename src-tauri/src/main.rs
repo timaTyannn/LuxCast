@@ -12,13 +12,16 @@
 mod apps;
 mod backgrounds;
 mod capture;
+mod demux;
 mod editor;
+mod export;
 mod hotkeys;
 mod i18n;
 mod library;
 mod monitors;
 mod paths;
 mod record;
+mod selftest;
 mod settings;
 mod tray;
 mod win;
@@ -47,6 +50,12 @@ const THIRD_PARTY: &str = include_str!(concat!(env!("OUT_DIR"), "/third-party.tx
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(i) = args.iter().position(|a| a == "--selftest") {
+        // a hidden window runs a check of the pages (WebGPU, the codecs, an export) and LuxCast ends;
+        // nothing shows on the screen, no tray, no keys
+        selftest::run(args.get(i + 1).cloned().unwrap_or_else(|| "gpu".into()), args.get(i + 2).cloned());
+        return;
+    }
     let quiet = args.iter().any(|a| a == "--autostart" || a == "--tray");
     let Some(instance) = win::single_instance(|| {}) else {
         // the running copy opens its window
@@ -91,6 +100,13 @@ fn main() {
             editor_save,
             editor_style,
             bg_add,
+            export_track,
+            export_samples,
+            export_begin,
+            export_chunk,
+            export_gif_frame,
+            export_finish,
+            export_cancel,
         ])
         // the recordings' files for the pages: video and sound with ranges, pictures, the project
         .register_asynchronous_uri_scheme_protocol("luxcast", |_ctx, request, responder| {
@@ -557,6 +573,86 @@ async fn bg_add(app: AppHandle, window: WebviewWindow) -> Result<Option<String>,
         let _ = (app, window);
         Err("Windows only".into())
     }
+}
+
+// ---------------------------------------------------------------- commands: the export
+
+/// The recording's H.264 track (read once, kept for the samples' requests).
+fn track_of(id: &str) -> Result<std::sync::Arc<demux::Track>, String> {
+    static CACHE: std::sync::Mutex<Option<(String, std::sync::Arc<demux::Track>)>> = std::sync::Mutex::new(None);
+    if let Ok(c) = CACHE.lock()
+        && let Some((cid, t)) = c.as_ref()
+        && cid == id
+    {
+        return Ok(std::sync::Arc::clone(t));
+    }
+    let dir = library::dir_of(&paths::recordings_dir(), id).ok_or("no recording")?;
+    let t = std::sync::Arc::new(demux::read(&dir.join("screen.mp4"))?);
+    if let Ok(mut c) = CACHE.lock() {
+        *c = Some((id.to_owned(), std::sync::Arc::clone(&t)));
+    }
+    Ok(t)
+}
+
+#[tauri::command]
+async fn export_track(id: String) -> Result<std::sync::Arc<demux::Track>, String> {
+    tauri::async_runtime::spawn_blocking(move || track_of(&id)).await.map_err(|e| e.to_string())?
+}
+
+/// The bytes of samples `[from, to)`, back to back (a binary answer, not JSON).
+#[tauri::command]
+async fn export_samples(id: String, from: usize, to: usize) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let t = track_of(&id)?;
+        let dir = library::dir_of(&paths::recordings_dir(), &id).ok_or("no recording")?;
+        let (a, b) = (from.min(t.samples.len()), to.min(t.samples.len()));
+        demux::sample_bytes(&dir.join("screen.mp4"), &t.samples[a..b.max(a)]).map(tauri::ipc::Response::new)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn export_begin(app: AppHandle, id: String, opts: export::Opts) -> Result<export::Started, String> {
+    let dir = library::dir_of(&paths::recordings_dir(), &id).ok_or("no recording")?;
+    let out = record::out_dir(&app.state::<Store>().get());
+    log::info!("export {id}: {} {}×{} {} fps", opts.format, opts.w, opts.h, opts.fps);
+    export::begin(&dir, &out, opts)
+}
+
+fn header<'a>(request: &'a tauri::ipc::Request<'_>, name: &str) -> Option<&'a str> {
+    request.headers().get(name).and_then(|v| v.to_str().ok())
+}
+
+/// One encoded frame: the body is the Annex B bytes; `x-job`, `x-ts` (µs), `x-key` in the headers.
+/// Async: a sync command would run on the window's main thread and wait for it.
+#[tauri::command]
+async fn export_chunk(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("raw body expected".into()) };
+    let job = header(&request, "x-job").ok_or("no job")?.to_owned();
+    let ts: i64 = header(&request, "x-ts").and_then(|v| v.parse().ok()).ok_or("no time")?;
+    let key = header(&request, "x-key") == Some("1");
+    let bytes = bytes.clone();
+    tauri::async_runtime::spawn_blocking(move || export::chunk(&job, &bytes, ts, key)).await.map_err(|e| e.to_string())?
+}
+
+/// One drawn GIF frame: the body is its RGBA; `x-job` in the headers.
+#[tauri::command]
+async fn export_gif_frame(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("raw body expected".into()) };
+    let job = header(&request, "x-job").ok_or("no job")?.to_owned();
+    let bytes = bytes.clone();
+    tauri::async_runtime::spawn_blocking(move || export::gif_frame(&job, bytes)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn export_finish(job: String) -> Result<export::Done, String> {
+    tauri::async_runtime::spawn_blocking(move || export::finish(&job)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn export_cancel(job: String) {
+    export::cancel(&job);
 }
 
 /// What the shell's tests share: a mock LuxCast (tauri's mock runtime, no window) and a turn lock for

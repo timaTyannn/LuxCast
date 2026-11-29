@@ -31,6 +31,14 @@ const COMMANDS: &[&str] = &[
     "editor_save",
     "editor_style",
     "bg_add",
+    "selftest_report",
+    "export_track",
+    "export_samples",
+    "export_begin",
+    "export_chunk",
+    "export_gif_frame",
+    "export_finish",
+    "export_cancel",
 ];
 
 fn main() {

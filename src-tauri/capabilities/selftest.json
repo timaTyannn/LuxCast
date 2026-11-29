@@ -1,0 +1,25 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "selftest",
+  "description": "The hidden selftest window (editor.html?selftest=…): it reports its checks and LuxCast ends.",
+  "windows": [
+    "selftest"
+  ],
+  "permissions": [
+    "allow-selftest-report",
+    "allow-app-view",
+    "allow-editor-info",
+    "allow-editor-save",
+    "allow-editor-style",
+    "allow-bg-add",
+    "allow-reveal-path",
+    "allow-open-path",
+    "allow-export-track",
+    "allow-export-samples",
+    "allow-export-begin",
+    "allow-export-chunk",
+    "allow-export-gif-frame",
+    "allow-export-finish",
+    "allow-export-cancel"
+  ]
+}

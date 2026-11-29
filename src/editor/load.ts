@@ -1,0 +1,110 @@
+/**
+ * Opens a recording for the editor: what the shell knows (editor_info: meta, project, the last style,
+ * the export folder, the backgrounds), the cursor's log, the cursors' atlas, the smoothed paths, the
+ * project (a new one gets the planner's zooms).
+ */
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { buildAtlas } from "./atlas.ts";
+import { planZooms, projectOf, smoothPath, type CursorLog, type Meta, type Project } from "./model.ts";
+import { hex, type Bg, type Renderer } from "./render.ts";
+import type { Ctx } from "./scene.ts";
+
+export interface Info {
+  id: string;
+  meta: Meta;
+  project: unknown;
+  style: unknown;
+  lang: string;
+  out_label: string;
+  out_path: string;
+  backgrounds: string[];
+}
+
+/** In a plain browser (`bun run dev`): `editor.html?demo=<folder>` opens a recording's folder served by
+ *  the dev server (meta.json, screen.mp4, cursor.json…), to look at the editor without Tauri. */
+const demoBase = typeof location !== "undefined" && !isTauri() ? new URLSearchParams(location.search).get("demo") : null;
+export const demo = !!demoBase;
+
+/** A recording's file (`luxcast://`, served with ranges). */
+export const fileUrl = (id: string, name: string): string => (demoBase ? `${demoBase}/${name}` : `http://luxcast.localhost/${id}/${name}`);
+/** A library background. */
+export const bgUrl = (name: string): string => `http://luxcast.localhost/bg/${name}`;
+
+/** The shell, or the demo's stand-in for it. */
+export async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (!demoBase) return invoke<T>(cmd, args);
+  if (cmd === "editor_info") {
+    const meta = (await fetch(`${demoBase}/meta.json`).then((r) => r.json())) as Meta;
+    const project = await fetch(`${demoBase}/project.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    const ru = navigator.language.startsWith("ru");
+    return { id: meta.id, meta, project, style: {}, lang: ru ? "ru" : "en", out_label: ru ? "Видео\LuxCast" : "Videos\LuxCast", out_path: "", backgrounds: [] } satisfies Info as T;
+  }
+  if (cmd === "app_view") return { lang: navigator.language.startsWith("ru") ? "ru" : "en" } as T;
+  return null as T;
+}
+
+/** Lux's backgrounds (tools-spec §4.3): no accent colour (it is Lux's). Gradients top-left → bottom-right. */
+export const GRADIENTS: Array<{ id: string; ru: string; en: string; a: string; b: string }> = [
+  { id: "steel", ru: "Сталь", en: "Steel", a: "#2B3A48", b: "#7FA7C9" },
+  { id: "moss", ru: "Мох", en: "Moss", a: "#26301F", b: "#9DBF8A" },
+  { id: "ochre", ru: "Охра", en: "Ochre", a: "#3A3220", b: "#D9C26A" },
+  { id: "night", ru: "Ночь", en: "Night", a: "#111111", b: "#2E2C29" },
+  { id: "dusk", ru: "Сумерки", en: "Dusk", a: "#1A1A1A", b: "#4A4743" },
+  { id: "dawn", ru: "Рассвет", en: "Dawn", a: "#3B2F4A", b: "#C7A3B8" },
+];
+export const COLORS: Array<{ id: string; ru: string; en: string; c: string }> = [
+  { id: "black", ru: "Чёрный", en: "Black", c: "#0B0B0B" },
+  { id: "graphite", ru: "Графит", en: "Graphite", c: "#242424" },
+  { id: "paper", ru: "Бумага", en: "Paper", c: "#EDE8E1" },
+  { id: "steel", ru: "Сталь", en: "Steel", c: "#7FA7C9" },
+  { id: "moss", ru: "Мох", en: "Moss", c: "#9DBF8A" },
+  { id: "ochre", ru: "Охра", en: "Ochre", c: "#D9C26A" },
+];
+
+export interface Opened {
+  info: Info;
+  ctx: Ctx;
+  atlas: OffscreenCanvas;
+}
+
+export async function open(id: string | null): Promise<Opened> {
+  const info = await call<Info>("editor_info", { id });
+  const rid = info.id;
+  const log = await fetch(fileUrl(rid, "cursor.json"))
+    .then((r) => (r.ok ? (r.json() as Promise<CursorLog>) : null))
+    .catch(() => null);
+  const cursor: CursorLog = log ?? { version: 1, w: info.meta.w, h: info.meta.h, moves: [], clicks: [], shapes: [], kinds: [] };
+  const project: Project = projectOf(info.project, info.meta, info.style);
+  if (!info.project) {
+    // a new project: the planner's zooms at the last style's depth
+    project.zooms = planZooms(cursor, info.meta.w, info.meta.h, info.meta.duration_ms / 1000, project.look.zoomDepth);
+    project.autoDone = true;
+    if (!info.meta.system_audio) project.volume.system = 0;
+    if (!info.meta.mic) project.volume.mic = 0;
+  }
+  const { canvas, cells } = await buildAtlas(cursor.kinds, (f) => fileUrl(rid, f));
+  const ctx: Ctx = { meta: info.meta, project, log: cursor, path: smoothPath(cursor.moves, project.look.cursorSmooth), followPath: smoothPath(cursor.moves, 1), cells };
+  return { info, ctx, atlas: canvas };
+}
+
+/** The background a look names, for the renderer (a picture is loaded). */
+export async function background(bg: string): Promise<Bg> {
+  const [kind, name] = bg.split(":");
+  if (kind === "color") return { kind: "color", c: hex(COLORS.find((c) => c.id === name)?.c ?? "#0B0B0B") };
+  if (kind === "image" && name) {
+    try {
+      const r = await fetch(bgUrl(name));
+      if (r.ok) return { kind: "image", bitmap: await createImageBitmap(await r.blob()) };
+    } catch {
+      // gone: the default gradient below
+    }
+  }
+  const g = GRADIENTS.find((x) => x.id === name) ?? GRADIENTS[0];
+  return { kind: "gradient", a: hex(g.a), b: hex(g.b) };
+}
+
+/** Puts a recording's look into the renderer (the background, the cursors). */
+export async function prepare(r: Renderer, o: Opened): Promise<void> {
+  r.setAtlas(o.atlas);
+  r.setBackground(await background(o.ctx.project.look.bg));
+}
