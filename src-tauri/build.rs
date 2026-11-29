@@ -31,6 +31,8 @@ const COMMANDS: &[&str] = &[
     "editor_save",
     "editor_style",
     "bg_add",
+    "bg_desktop",
+    "editor_hub",
     "selftest_report",
     "export_track",
     "export_samples",

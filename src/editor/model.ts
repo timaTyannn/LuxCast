@@ -74,7 +74,7 @@ export interface Cut {
 export type Aspect = "auto" | "16:9" | "9:16" | "1:1" | "4:3";
 
 export interface Look {
-  /** `color:<id>` | `gradient:<id>` | `image:<library name>` */
+  /** `color:<id>` | `gradient:<id>` | `mesh:<id>` | `image:<library name>` */
   bg: string;
   /** Around the recording, a share of the frame's shorter side: 0 … 0.2. */
   padding: number;
@@ -108,7 +108,7 @@ export interface Project {
 }
 
 export const DEFAULT_LOOK: Look = {
-  bg: "gradient:steel",
+  bg: "mesh:aurora",
   padding: 0.08,
   radius: 16,
   shadow: 0.6,
@@ -133,7 +133,7 @@ const bool = (v: unknown, d: boolean): boolean => (typeof v === "boolean" ? v : 
 export function lookOf(raw: unknown): Look {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const d = DEFAULT_LOOK;
-  const bg = typeof r.bg === "string" && /^(color|gradient|image):[\w.-]{1,40}$/.test(r.bg) ? r.bg : d.bg;
+  const bg = typeof r.bg === "string" && /^(color|gradient|image|mesh):[\w.-]{1,40}$/.test(r.bg) ? r.bg : d.bg;
   const aspect = (["auto", "16:9", "9:16", "1:1", "4:3"] as Aspect[]).includes(r.aspect as Aspect) ? (r.aspect as Aspect) : d.aspect;
   return {
     bg,
@@ -165,7 +165,7 @@ export function projectOf(raw: unknown, meta: Meta, style: unknown): Project {
   const zooms = Array.isArray(r?.zooms)
     ? (r!.zooms as Zoom[])
         .filter((z) => z && Number.isFinite(z.t0) && Number.isFinite(z.t1) && z.t1 > z.t0)
-        .map((z, i) => ({ id: Number.isFinite(z.id) ? z.id : i + 1, t0: clamp(z.t0, 0, dur), t1: clamp(z.t1, 0, dur), z: num(z.z, 1.5, 1.1, 3), cx: num(z.cx, meta.w / 2, 0, meta.w), cy: num(z.cy, meta.h / 2, 0, meta.h), follow: !!z.follow, auto: !!z.auto }))
+        .map((z, i) => ({ id: Number.isFinite(z.id) ? z.id : i + 1, t0: clamp(z.t0, 0, dur), t1: clamp(z.t1, 0, dur), z: num(z.z, 1.5, 1.1, 3), cx: num(z.cx, meta.w / 2, 0, meta.w), cy: num(z.cy, meta.h / 2, 0, meta.h), follow: !!z.follow || !!z.auto, auto: !!z.auto }))
         .filter((z) => z.t1 - z.t0 >= 0.2)
     : [];
   const cuts = Array.isArray(r?.cuts) ? normalizeCuts((r!.cuts as Cut[]).filter((c) => c && Number.isFinite(c.t0) && Number.isFinite(c.t1)), dur) : [];
@@ -246,9 +246,9 @@ export function cutAt(t: number, cuts: Cut[]): Cut | null {
 
 export const ZOOM_DEPTHS = [1.25, 1.5, 1.8, 2.2, 3];
 
-/** How long a zoom takes to go in or out: 0.6 + 0.55·ln(z) s (OpenScreen's). */
+/** How long a zoom takes to go in or out: 0.9 + 0.5·ln(z) s (a 1.5× zoom: 1.1 s). */
 export function rampOf(z: number): number {
-  return 0.6 + 0.55 * Math.log(Math.max(1, z));
+  return 0.9 + 0.5 * Math.log(Math.max(1, z));
 }
 
 interface Click {
@@ -258,11 +258,13 @@ interface Click {
 }
 
 /**
- * Zooms from the clicks (left button, quick ones: a held drag is not a click). Clicks join while
- * each gap is at most 3 s and their box with a 12 % margin still fits the zoomed view; a zoom starts
- * 0.5 s before its first click and ends 1.5 s after its last, lasting at least 1.8 s. The first 2.5 s
- * and the last second stay wide (the last click is usually «Stop»). Zooms closer than 1.5 s join when
- * they fit together, else the one with fewer clicks goes. The centre is the box's middle.
+ * Zooms from the clicks (left button, quick ones: a held drag is not a click), after OpenScreen's
+ * planner. Clicks join while each gap is at most 3 s and their box with a 12 % margin still fits the
+ * zoomed view (with room to spare: the camera follows the cursor inside a zoom, so a group may be up to
+ * 1.4 views wide); a zoom starts 0.5 s before its first click and ends 1.5 s after its last, lasting at
+ * least 1.8 s. The first 2.5 s and the last second stay wide (the last click is usually «Stop»). Zooms
+ * closer than 2.5 s join when they fit together (the camera pans instead of going out and in), else the
+ * one with fewer clicks goes. The centre is the box's middle; auto zooms follow the cursor.
  */
 export function planZooms(log: CursorLog, w: number, h: number, dur: number, depth: number, cuts: Cut[] = []): Zoom[] {
   const clicks: Click[] = log.clicks
@@ -276,7 +278,7 @@ export function planZooms(log: CursorLog, w: number, h: number, dur: number, dep
     const ys = g.map((c) => c.y);
     const bw = (Math.max(...xs) - Math.min(...xs)) * 1.12;
     const bh = (Math.max(...ys) - Math.min(...ys)) * 1.12;
-    return bw <= w / depth && bh <= h / depth;
+    return bw <= (1.4 * w) / depth && bh <= (1.4 * h) / depth;
   };
   const groups: Click[][] = [];
   for (const c of clicks) {
@@ -285,8 +287,10 @@ export function planZooms(log: CursorLog, w: number, h: number, dur: number, dep
     else groups.push([c]);
   }
   type Plan = { t0: number; t1: number; g: Click[] };
+  // in early enough that the view is nearly still at the first click (85 % of the way in)
+  const lead = rampOf(depth) * 0.85;
   let plans: Plan[] = groups.map((g) => {
-    let t0 = Math.max(2.5, g[0].t - 0.5);
+    let t0 = Math.max(0, g[0].t - lead);
     let t1 = Math.min(dur - 1, g[g.length - 1].t + 1.5);
     if (t1 - t0 < 1.8) t1 = Math.min(dur - 1, t0 + 1.8);
     if (t1 - t0 < 1.8) t0 = Math.max(0, t1 - 1.8);
@@ -297,12 +301,14 @@ export function planZooms(log: CursorLog, w: number, h: number, dur: number, dep
   const out: Plan[] = [];
   for (const p of plans) {
     const last = out[out.length - 1];
-    if (last && p.t0 - last.t1 < 1.5) {
+    if (last && p.t0 - last.t1 < 2.5) {
       const both = [...last.g, ...p.g];
       if (fits(both)) {
         last.t1 = Math.max(last.t1, p.t1);
         last.g = both;
-      } else if (p.g.length > last.g.length) out[out.length - 1] = p;
+      } else if (p.t0 - last.t1 < 1.2) {
+        if (p.g.length > last.g.length) out[out.length - 1] = p;
+      } else out.push(p);
       continue;
     }
     out.push(p);
@@ -310,7 +316,7 @@ export function planZooms(log: CursorLog, w: number, h: number, dur: number, dep
   return out.map((p, i) => {
     const xs = p.g.map((c) => c.x);
     const ys = p.g.map((c) => c.y);
-    return { id: i + 1, t0: +p.t0.toFixed(3), t1: +p.t1.toFixed(3), z: depth, cx: (Math.min(...xs) + Math.max(...xs)) / 2, cy: (Math.min(...ys) + Math.max(...ys)) / 2, follow: false, auto: true };
+    return { id: i + 1, t0: +p.t0.toFixed(3), t1: +p.t1.toFixed(3), z: depth, cx: (Math.min(...xs) + Math.max(...xs)) / 2, cy: (Math.min(...ys) + Math.max(...ys)) / 2, follow: true, auto: true };
   });
 }
 
@@ -325,20 +331,31 @@ export function spring(x: number): number {
   return f(x) / f(1);
 }
 
-/** cubic-bezier(0.1, 0, 0.2, 1): the pan from one zoom to the next. */
-export function panEase(x: number): number {
+/** A cubic Bézier easing (x1, y1, x2, y2) at `x`. */
+function bezier(x1: number, y1: number, x2: number, y2: number, x: number): number {
   if (x <= 0) return 0;
   if (x >= 1) return 1;
-  // solve for the curve's parameter by Newton steps, then its y
-  const bx = (u: number): number => 3 * (1 - u) ** 2 * u * 0.1 + 3 * (1 - u) * u * u * 0.2 + u ** 3;
-  const by = (u: number): number => 3 * (1 - u) * u * u * 1 + u ** 3;
-  let u = x;
-  for (let i = 0; i < 8; i++) {
-    const d = (bx(u + 1e-4) - bx(u - 1e-4)) / 2e-4;
-    if (Math.abs(d) < 1e-6) break;
-    u = clamp(u - (bx(u) - x) / d, 0, 1);
+  const bx = (u: number): number => 3 * (1 - u) ** 2 * u * x1 + 3 * (1 - u) * u * u * x2 + u ** 3;
+  const by = (u: number): number => 3 * (1 - u) ** 2 * u * y1 + 3 * (1 - u) * u * u * y2 + u ** 3;
+  // the curve's parameter for x, by bisection (monotonic in x), then its y
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 30; i++) {
+    const mid = (lo + hi) / 2;
+    if (bx(mid) < x) lo = mid;
+    else hi = mid;
   }
-  return by(u);
+  return by((lo + hi) / 2);
+}
+
+/** The zoom's ease in and out: a soft start and a long, soft landing (no jolt at either end). */
+export function zoomEase(x: number): number {
+  return bezier(0.45, 0, 0.2, 1, x);
+}
+
+/** cubic-bezier(0.1, 0, 0.2, 1): the pan from one zoom to the next. */
+export function panEase(x: number): number {
+  return bezier(0.1, 0, 0.2, 1, x);
 }
 
 export interface Cam {
@@ -355,17 +372,76 @@ export function clampCam(c: Cam, w: number, h: number): Cam {
   return { z: c.z, cx: clamp(c.cx, hw, w - hw), cy: clamp(c.cy, hh, h - hh) };
 }
 
+type Path = Array<[number, number, number]>;
+
+/** The centres a following zoom looks at, per path (the cursor's) and per zoom. */
+const followCache = new WeakMap<Path, Map<string, Path>>();
+
 /**
- * The camera at recording time `t`: 1× outside the zooms. A zoom goes in from its start (a spring
- * over its ramp, the scale moving in log space) and out from its end; when the next zoom starts
- * within a ramp of this one's end, the view pans straight to it instead of going out and in.
- * `follow(t)` gives the cursor for zooms that follow it.
+ * Where a zoom that follows the cursor looks, over its life: the camera stays still while the cursor
+ * moves inside the middle 60 % of the zoomed view, and glides after it (a soft spring) when it goes
+ * further, so the cursor never leaves the picture and small moves do not shake it.
  */
-export function camera(t: number, zooms: Zoom[], w: number, h: number, follow: (t: number) => [number, number] | null): Cam {
+export function followCentres(k: Zoom, w: number, h: number, path: Path): Path {
+  let byPath = followCache.get(path);
+  if (!byPath) {
+    byPath = new Map();
+    followCache.set(path, byPath);
+  }
+  const key = `${k.t0}|${k.t1}|${k.z}|${k.cx}|${k.cy}|${w}|${h}`;
+  const hit = byPath.get(key);
+  if (hit) return hit;
+  const ramp = rampOf(k.z);
+  const from = (k.t0 - 0.1) * 1000;
+  const to = (k.t1 + ramp + 0.1) * 1000;
+  const zone = 0.6;
+  const hw = (w / (2 * k.z)) * zone;
+  const hh = (h / (2 * k.z)) * zone;
+  const start = clampCam({ z: k.z, cx: k.cx, cy: k.cy }, w, h);
+  let cx = start.cx;
+  let cy = start.cy;
+  let vx = 0;
+  let vy = 0;
+  const om = 5;
+  const dt = 1 / 60;
+  const out: Path = [];
+  for (let ms = from; ms <= to; ms += 1000 * dt) {
+    const p = pathAt(path, ms);
+    let tx = cx;
+    let ty = cy;
+    if (p) {
+      if (p[0] > cx + hw) tx = p[0] - hw;
+      else if (p[0] < cx - hw) tx = p[0] + hw;
+      if (p[1] > cy + hh) ty = p[1] - hh;
+      else if (p[1] < cy - hh) ty = p[1] + hh;
+    }
+    vx += (om * om * (tx - cx) - 2 * om * vx) * dt;
+    vy += (om * om * (ty - cy) - 2 * om * vy) * dt;
+    cx += vx * dt;
+    cy += vy * dt;
+    const c = clampCam({ z: k.z, cx, cy }, w, h);
+    out.push([ms, c.cx, c.cy]);
+  }
+  if (byPath.size > 200) byPath.clear();
+  byPath.set(key, out);
+  return out;
+}
+
+/**
+ * The camera at recording time `t`: 1× outside the zooms. A zoom eases in from its start and out
+ * from its end, keeping the spot it zooms to still on the screen (the view moves toward it as it
+ * grows, so nothing slides sideways); when the next zoom starts within a ramp of this one's end, the
+ * view pans straight to it instead of going out and in. A zoom that follows the cursor looks where
+ * [`followCentres`] says; `path` is the cursor's.
+ */
+export function camera(t: number, zooms: Zoom[], w: number, h: number, path: Path): Cam {
   const wide: Cam = { z: 1, cx: w / 2, cy: h / 2 };
   const target = (k: Zoom, at: number): Cam => {
-    const p = k.follow ? (follow(at) ?? [k.cx, k.cy]) : [k.cx, k.cy];
-    return clampCam({ z: k.z, cx: p[0], cy: p[1] }, w, h);
+    if (k.follow && path.length) {
+      const c = pathAt(followCentres(k, w, h, path), at * 1000);
+      if (c) return { z: k.z, cx: c[0], cy: c[1] };
+    }
+    return clampCam({ z: k.z, cx: k.cx, cy: k.cy }, w, h);
   };
   const ks = zooms;
   for (let i = 0; i < ks.length; i++) {
@@ -382,55 +458,92 @@ export function camera(t: number, zooms: Zoom[], w: number, h: number, follow: (
       const a = target(k, t);
       const b = target(next, t);
       const x = panEase((t - k.t1) / Math.max(0.4, next.t0 - k.t1));
-      return mix(a, b, x);
+      return clampCam(mix(a, b, x), w, h);
     }
     const tgt = target(k, t);
     if (t < k.t1) {
       if (fromPrev) return tgt;
-      return mix(wide, tgt, spring((t - k.t0) / ramp));
+      return clampCam(mix(wide, tgt, zoomEase((t - k.t0) / ramp)), w, h);
     }
-    return mix(tgt, wide, spring((t - k.t1) / ramp));
+    return clampCam(mix(tgt, wide, zoomEase((t - k.t1) / ramp)), w, h);
   }
   return wide;
 }
 
-/** Between two views: the scale in log space, the centre so the zoomed view moves evenly. */
-function mix(a: Cam, b: Cam, x: number): Cam {
+/**
+ * Between two views. The scale moves in log space (it feels even); when it changes, the centre moves
+ * so the point both views share stays where it is on the screen (a zoom «into» that point); with the
+ * same scale, the view pans straight.
+ */
+export function mix(a: Cam, b: Cam, x: number): Cam {
   if (x <= 0) return a;
   if (x >= 1) return b;
   const z = Math.exp(Math.log(a.z) + (Math.log(b.z) - Math.log(a.z)) * x);
-  return { z, cx: a.cx + (b.cx - a.cx) * x, cy: a.cy + (b.cy - a.cy) * x };
+  if (Math.abs(b.z - a.z) < 1e-6) return { z, cx: a.cx + (b.cx - a.cx) * x, cy: a.cy + (b.cy - a.cy) * x };
+  const fx = (b.cx * b.z - a.cx * a.z) / (b.z - a.z);
+  const fy = (b.cy * b.z - a.cy * a.z) / (b.z - a.z);
+  return { z, cx: fx + ((a.cx - fx) * a.z) / z, cy: fy + ((a.cy - fy) * a.z) / z };
 }
 
 // ---------------------------------------------------------------- the cursor
 
-/** The cursor's path at 120 Hz through a critically damped spring; `smooth` 0 … 1 (ω 60 … 9). */
-export function smoothPath(moves: Array<[number, number, number]>, smooth: number): Array<[number, number, number]> {
+/**
+ * The cursor's path at 120 Hz, smoothed without lag: a critically damped spring run forward and then
+ * back over the moves (so the drawn cursor is never behind the real one), `smooth` 0 … 1 (ω 60 … 9).
+ * Around each click the path is pulled onto the real cursor, so the cursor is exactly where the click
+ * is when it happens.
+ */
+export function smoothPath(moves: Path, smooth: number, clicks: CursorLog["clicks"] = []): Path {
   if (!moves.length) return [];
   if (smooth <= 0.001) return moves.slice();
   const w = 60 - 51 * Math.sqrt(clamp(smooth, 0, 1));
   const dt = 1 / 120;
-  const out: Array<[number, number, number]> = [];
-  let x = moves[0][1];
-  let y = moves[0][2];
-  let vx = 0;
-  let vy = 0;
+  // the real cursor, held between its moves
+  const times: number[] = [];
+  const raw: Array<[number, number]> = [];
   let i = 0;
   const end = moves[moves.length - 1][0] + 600;
   for (let t = moves[0][0]; t <= end; t += 1000 * dt) {
     while (i + 1 < moves.length && moves[i + 1][0] <= t) i++;
-    const [, tx, ty] = moves[i];
-    // semi-implicit Euler, a few sub-steps so a fast spring stays stable
-    for (let s = 0; s < 4; s++) {
-      const h = dt / 4;
-      vx += (w * w * (tx - x) - 2 * w * vx) * h;
-      vy += (w * w * (ty - y) - 2 * w * vy) * h;
-      x += vx * h;
-      y += vy * h;
-    }
-    out.push([t, x, y]);
+    times.push(t);
+    raw.push([moves[i][1], moves[i][2]]);
   }
-  return out;
+  const run = (src: Array<[number, number]>): Array<[number, number]> => {
+    const out: Array<[number, number]> = [];
+    let [x, y] = src[0];
+    let vx = 0;
+    let vy = 0;
+    for (const [tx, ty] of src) {
+      // semi-implicit Euler, a few sub-steps so a fast spring stays stable
+      for (let s = 0; s < 4; s++) {
+        const h = dt / 4;
+        vx += (w * w * (tx - x) - 2 * w * vx) * h;
+        vy += (w * w * (ty - y) - 2 * w * vy) * h;
+        x += vx * h;
+        y += vy * h;
+      }
+      out.push([x, y]);
+    }
+    return out;
+  };
+  // forward, then back over the result: the spring's lag cancels out
+  const fwd = run(raw);
+  const both = run(fwd.slice().reverse()).reverse();
+  // on the clicks: the real cursor (a bell 90 ms wide around each)
+  const ks = clicks.map((c) => c[0]).sort((a, b) => a - b);
+  let k = 0;
+  return times.map((t, n) => {
+    while (k + 1 < ks.length && ks[k + 1] <= t) k++;
+    let pull = 0;
+    for (const c of [ks[k], ks[k + 1]]) {
+      if (c === undefined) continue;
+      const d = (t - c) / 90;
+      if (Math.abs(d) < 3) pull = Math.max(pull, Math.exp(-d * d));
+    }
+    const [sx, sy] = both[n];
+    const [rx, ry] = raw[n];
+    return [t, sx + (rx - sx) * pull, sy + (ry - sy) * pull];
+  });
 }
 
 /** Where a path is at `ms` (linear between its points). */

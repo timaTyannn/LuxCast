@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-bg-desktop"
+description = "Enables the bg_desktop command without any pre-configured scope."
+commands.allow = ["bg_desktop"]
+
+[[permission]]
+identifier = "deny-bg-desktop"
+description = "Denies the bg_desktop command without any pre-configured scope."
+commands.deny = ["bg_desktop"]

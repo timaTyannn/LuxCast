@@ -65,6 +65,7 @@ export function App() {
     const offs = [
       listen("luxcast://settings", () => void call<View>("app_view").then(show)),
       listen("luxcast://show-settings", () => setTab("settings")),
+      listen("luxcast://show-records", () => setTab("record")),
       listen("luxcast://library", reload),
       listen<RecordState>("luxcast://record", (e) => {
         setRec(e.payload);

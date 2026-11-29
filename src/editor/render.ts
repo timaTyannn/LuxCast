@@ -9,8 +9,18 @@
  * colours (BT.709) become the screen's on the GPU.
  */
 
-/** The background. */
-export type Bg = { kind: "color"; c: [number, number, number] } | { kind: "gradient"; a: [number, number, number]; b: [number, number, number] } | { kind: "image"; bitmap: ImageBitmap };
+type Rgb = [number, number, number];
+
+/** A soft patch of colour on a mesh background: its centre (0 … 1 of the frame), radius, colour. */
+export interface Blob {
+  x: number;
+  y: number;
+  r: number;
+  c: Rgb;
+}
+
+/** The background. A mesh: up to four soft patches of colour over a base, as modern wallpapers. */
+export type Bg = { kind: "color"; c: Rgb } | { kind: "gradient"; a: Rgb; b: Rgb } | { kind: "image"; bitmap: ImageBitmap } | { kind: "mesh"; base: Rgb; blobs: Blob[] };
 
 /** A sprite: a picture from the atlas (a cursor) or a click ring, in the frame's px. */
 export interface Sprite {
@@ -50,6 +60,8 @@ struct U {
   scale: f32,
   pad0: f32,
   pad1: f32,
+  blobPos: array<vec4f, 4>,
+  blobCol: array<vec4f, 4>,
 };
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var samp: sampler;
@@ -59,6 +71,11 @@ struct U {
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
   return vec4f(p * 2.0 - 1.0, 0.0, 1.0);
+}
+
+// a little noise (±1.5 levels) so wide soft gradients show no bands
+fn grain(p: vec2f) -> f32 {
+  return (fract(sin(dot(p, vec2f(12.9898, 78.233))) * 43758.5453) - 0.5) * (3.0 / 255.0);
 }
 
 fn rounded(p: vec2f, c: vec2f, half: vec2f, r: f32) -> f32 {
@@ -74,9 +91,22 @@ fn rounded(p: vec2f, c: vec2f, half: vec2f, r: f32) -> f32 {
   } else if (u.mode < 1.5) {
     // top-left to bottom-right, as the swatches
     let t = clamp(dot(p / u.size, vec2f(0.5, 0.5)), 0.0, 1.0);
-    col = mix(u.c0.rgb, u.c1.rgb, t);
-  } else {
+    col = mix(u.c0.rgb, u.c1.rgb, t) + grain(p);
+  } else if (u.mode < 2.5) {
     col = textureSampleLevel(bgTex, samp, p / u.size * u.cover.xy + u.cover.zw, 0.0).rgb;
+  } else {
+    // a mesh: soft patches of colour over the base, round whatever the frame's proportion
+    let q = p / u.size;
+    let aspect = u.size.x / u.size.y;
+    col = u.c0.rgb;
+    for (var i = 0; i < 4; i++) {
+      let b = u.blobPos[i];
+      if (b.z <= 0.0) { continue; }
+      let d = (q - b.xy) * vec2f(aspect, 1.0);
+      let w = exp(-dot(d, d) / (b.z * b.z));
+      col = mix(col, u.blobCol[i].rgb, clamp(w, 0.0, 1.0));
+    }
+    col += grain(p);
   }
   let c = u.frame.xy + u.frame.zw * 0.5;
   let half = u.frame.zw * 0.5;
@@ -225,7 +255,7 @@ export class Renderer {
       primitive: { topology: "triangle-list" },
     });
     const sampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
-    const ubo = device.createBuffer({ size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const ubo = device.createBuffer({ size: 256, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const subo = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const inst = device.createBuffer({ size: 48 * 64, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
     const atlas = device.createTexture({ size: [ATLAS, ATLAS], format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
@@ -261,9 +291,9 @@ export class Renderer {
   draw(ctx: GPUCanvasContext, video: HTMLVideoElement | VideoFrame, sc: Scene): void {
     const d = this.device;
     const bg = this.bg;
-    const u = new Float32Array(32);
-    u.set([sc.W, sc.H, bg.kind === "color" ? 0 : bg.kind === "gradient" ? 1 : 2, sc.shadow], 0);
-    const c0 = bg.kind === "color" ? bg.c : bg.kind === "gradient" ? bg.a : [0, 0, 0];
+    const u = new Float32Array(64);
+    u.set([sc.W, sc.H, bg.kind === "color" ? 0 : bg.kind === "gradient" ? 1 : bg.kind === "image" ? 2 : 3, sc.shadow], 0);
+    const c0 = bg.kind === "color" ? bg.c : bg.kind === "gradient" ? bg.a : bg.kind === "mesh" ? bg.base : [0, 0, 0];
     const c1 = bg.kind === "gradient" ? bg.b : c0;
     u.set([...c0, 1], 4);
     u.set([...c1, 1], 8);
@@ -277,6 +307,12 @@ export class Renderer {
       u.set([sx, sy, (1 - sx) / 2, (1 - sy) / 2], 20);
     } else u.set([1, 1, 0, 0], 20);
     u.set([sc.frame.r, sc.H / 1080, 0, 0], 24);
+    if (bg.kind === "mesh") {
+      bg.blobs.slice(0, 4).forEach((b, i) => {
+        u.set([b.x, b.y, b.r, 0], 28 + i * 4);
+        u.set([...b.c, 1], 44 + i * 4);
+      });
+    }
     d.queue.writeBuffer(this.ubo, 0, u);
     const ext = d.importExternalTexture({ source: video });
     const group = d.createBindGroup({

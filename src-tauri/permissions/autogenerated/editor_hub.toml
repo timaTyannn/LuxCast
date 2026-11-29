@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-editor-hub"
+description = "Enables the editor_hub command without any pre-configured scope."
+commands.allow = ["editor_hub"]
+
+[[permission]]
+identifier = "deny-editor-hub"
+description = "Denies the editor_hub command without any pre-configured scope."
+commands.deny = ["editor_hub"]

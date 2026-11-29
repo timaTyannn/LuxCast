@@ -14,7 +14,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { setLang, t, size as fmtSize } from "../common/i18n.ts";
 import { svg } from "../common/icons.ts";
 import { runExport, type Choice } from "./exporter.ts";
-import { background, bgUrl, call as invoke, COLORS, demo, fileUrl, GRADIENTS, open, prepare, type Opened } from "./load.ts";
+import { background, bgUrl, call as invoke, COLORS, demo, fileUrl, GRADIENTS, MESHES, meshCss, open, prepare, type Opened } from "./load.ts";
 import { camera, cutAt, keptRanges, normalizeCuts, outDuration, outSize, pathAt, planZooms, smoothPath, styleOf, toRecording, toVideo, ZOOM_DEPTHS, type Aspect, type Cut, type Project, type Zoom } from "./model.ts";
 import { Renderer } from "./render.ts";
 import { sceneAt } from "./scene.ts";
@@ -195,7 +195,7 @@ function undo(back: boolean): void {
   if (!prev) return;
   to.push(JSON.stringify(P()));
   o.ctx.project = JSON.parse(prev) as Project;
-  o.ctx.path = smoothPath(o.ctx.log.moves, P().look.cursorSmooth);
+  o.ctx.path = smoothPath(o.ctx.log.moves, P().look.cursorSmooth, o.ctx.log.clicks);
   void background(P().look.bg).then((b) => {
     r!.setBackground(b);
     paint();
@@ -214,7 +214,15 @@ function buildHead(): void {
   const m = o!.info.meta;
   head.innerHTML = "";
   const left = $("div", "ed-head-left");
-  left.innerHTML = `<svg class="logo" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="#ede8e1" stroke-width="2.2" stroke-linecap="round"><path d="M2 8.5V6a2.5 2.5 0 0 1 2.5-2.5H7"/><path d="M17 3.5h2.5A2.5 2.5 0 0 1 22 6v2.5"/><path d="M22 15.5V18a2.5 2.5 0 0 1-2.5 2.5H17"/><path d="M7 20.5H4.5A2.5 2.5 0 0 1 2 18v-2.5"/></g><path d="M12 7.2c.25 2.4 2.1 4.3 4.6 4.8-2.5.5-4.35 2.4-4.6 4.8-.25-2.4-2.1-4.3-4.6-4.8 2.5-.5 4.35-2.4 4.6-4.8Z" fill="#e09d69"/></svg><b>LUXCAST</b>`;
+  left.innerHTML = `<svg class="logo" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5V2.5H7M17 2.5H21V6.5M21 12V16H17M7 16H3V12" fill="none" stroke="#ede8e1" stroke-width="2"/><path d="M12 5.25c.22 2.1 1.75 3.7 4 4-2.25.3-3.78 1.9-4 4-.22-2.1-1.75-3.7-4-4 2.25-.3 3.78-1.9 4-4Z" fill="#e09d69"/><path d="M3 20.5H14.5" stroke="#8c867e" stroke-width="1.6"/><path d="M14.5 20.5H21" stroke="#4a4743" stroke-width="1.6"/><path d="M14.5 18.3V22.7" stroke="#ede8e1" stroke-width="1.6"/></svg><b>LUXCAST</b>`;
+  // back to the list of recordings (the main window); the editor closes, its project saved
+  const back = $("button", "ed-back", `<span class="ed-back-arrow">${svg("arrow", 12)}</span><span>${esc(t("edRecordings"))}</span>`) as HTMLButtonElement;
+  back.type = "button";
+  back.title = t("edToHub");
+  back.addEventListener("click", () => {
+    if (exporting) return say(t("edBusyExport"), true);
+    void flushSave().then(() => invoke("editor_hub"));
+  });
   const name = $("button", "ed-name");
   name.type = "button";
   name.textContent = P().name;
@@ -246,7 +254,7 @@ function buildHead(): void {
     input.select();
   });
   const meta = $("span", "ed-meta", `<b>${m.w}×${m.h}</b><span>${m.fps} fps</span>`);
-  left.append(name, meta);
+  left.append(back, name, meta);
   const right = $("div", "ed-head-right");
   const saved = $("span", "ed-saved", t("edSaved"));
   const exp = $("button", "ed-btn paper ed-export", `${svg("export", 14)}<span>${t("edExport")}</span>`) as HTMLButtonElement;
@@ -293,7 +301,7 @@ function paint(): void {
   if (!o || !r || !viewCtx || video.readyState < 2) return;
   const tt = video.currentTime;
   r.draw(viewCtx, video, sceneAt(tt, view.width, view.height, o.ctx));
-  const cam = camera(tt, P().zooms, o.info.meta.w, o.info.meta.h, (at) => pathAt(o!.ctx.followPath, at * 1000));
+  const cam = camera(tt, P().zooms, o.info.meta.w, o.info.meta.h, o.ctx.path);
   if (cam.z > 1.01) {
     tag.textContent = `${t("edZoom")} ${cam.z.toFixed(1).replace(".", ",")}×`;
     const vr = view.getBoundingClientRect();
@@ -481,7 +489,8 @@ function buildSide(): void {
   const look = (): Project["look"] => P().look;
   // the background
   const bg = section(t("edBg"));
-  let shown = look().bg.split(":")[0];
+  // a mesh is among the gradients
+  let shown = look().bg.split(":")[0].replace("mesh", "gradient");
   const sw = $("div", "ed-swatches");
   const setBg = async (value: string): Promise<void> => {
     snapshot();
@@ -500,9 +509,25 @@ function buildSide(): void {
       b.addEventListener("click", () => void setBg(value));
       sw.append(b);
     };
-    if (shown === "gradient") for (const g of GRADIENTS) add(`gradient:${g.id}`, `linear-gradient(135deg, ${g.a}, ${g.b})`, g[lang()]);
+    if (shown === "gradient") {
+      for (const m of MESHES) add(`mesh:${m.id}`, meshCss(m.id), m[lang()]);
+      for (const g of GRADIENTS) add(`gradient:${g.id}`, `linear-gradient(135deg, ${g.a}, ${g.b})`, g[lang()]);
+    }
     if (shown === "color") for (const c of COLORS) add(`color:${c.id}`, c.c, c[lang()]);
     if (shown === "image") {
+      // the desktop's wallpaper: copied into the library when picked
+      const desk = $("button", "ed-swatch plus wide", `${svg("screen", 15)}<span>${esc(t("edDesktopShort"))}</span>`) as HTMLButtonElement;
+      desk.type = "button";
+      desk.title = t("edDesktop");
+      desk.addEventListener("click", () => {
+        void invoke<string>("bg_desktop")
+          .then((n) => {
+            bgLib = [n, ...bgLib.filter((x) => x !== n)];
+            void setBg(`image:${n}`);
+          })
+          .catch((e) => say(String(e), true));
+      });
+      sw.append(desk);
       for (const n of bgLib) add(`image:${n}`, `center / cover url("${bgUrl(n)}")`, n);
       const plus = $("button", "ed-swatch plus", svg("plus", 14)) as HTMLButtonElement;
       plus.type = "button";
@@ -543,7 +568,7 @@ function buildSide(): void {
     () => look().cursorSmooth,
     (v) => {
       look().cursorSmooth = v;
-      o!.ctx.path = smoothPath(o!.ctx.log.moves, v);
+      o!.ctx.path = smoothPath(o!.ctx.log.moves, v, o!.ctx.log.clicks);
     },
     pct,
     { off: noCursor },
@@ -720,7 +745,7 @@ function buildTimeline(): void {
   ] as const)
     el.addEventListener("pointerdown", (e) => {
       if ((e.target as Element).closest(".ed-block")) return;
-      newBlock(e, el, kind);
+      newBlock(e, kind);
     });
   tlInner.append($("div", "ed-head-line"));
   paintThumbsBack();
@@ -742,6 +767,9 @@ function paintTimeline(): void {
       const x = xOf(s);
       const label = $("span", "", fmt(s).replace(/,\d$/, ""));
       label.style.left = `${x}px`;
+      // the first and the last label inside the ruler, not cut by its edges (nor by the playhead at 0)
+      if (s === 0) label.style.transform = "translateX(6px)";
+      else if (s + step > dur + 1e-6 && xOf(s) > w - 30) label.style.transform = "translateX(calc(-100% - 6px))";
       const tick = $("i");
       tick.style.left = `${x}px`;
       ruler.append(label, tick);
@@ -775,9 +803,8 @@ function paintTimeline(): void {
 }
 
 /** Dragging on an empty part of a track: a new zoom or cut there (a click makes a 2.5 s zoom or a 1 s cut). */
-function newBlock(e: PointerEvent, el: HTMLElement, kind: "zoom" | "cut"): void {
+function newBlock(e: PointerEvent, kind: "zoom" | "cut"): void {
   if (!o) return;
-  el.setPointerCapture(e.pointerId);
   const t0 = tOf(e.clientX);
   snapshot();
   const p = pathAt(o.ctx.path, t0 * 1000) ?? [o.info.meta.w / 2, o.info.meta.h / 2];
@@ -799,8 +826,8 @@ function newBlock(e: PointerEvent, el: HTMLElement, kind: "zoom" | "cut"): void 
     if (moved) make(tOf(ev.clientX));
   };
   const upf = (ev: PointerEvent): void => {
-    el.removeEventListener("pointermove", mv);
-    el.removeEventListener("pointerup", upf);
+    window.removeEventListener("pointermove", mv);
+    window.removeEventListener("pointerup", upf);
     if (!moved) make(Math.min(dur, t0 + (kind === "zoom" ? 2.5 : 1)));
     else make(tOf(ev.clientX));
     if (kind === "cut") P().cuts = normalizeCuts(P().cuts, dur);
@@ -809,8 +836,8 @@ function newBlock(e: PointerEvent, el: HTMLElement, kind: "zoom" | "cut"): void 
     paintTimeline();
     commit();
   };
-  el.addEventListener("pointermove", mv);
-  el.addEventListener("pointerup", upf);
+  window.addEventListener("pointermove", mv);
+  window.addEventListener("pointerup", upf);
 }
 
 /** A block: drag its body to move it, its edges to stretch it; a click opens it. */
@@ -821,7 +848,7 @@ function dragBlock(e: PointerEvent, el: HTMLElement, kind: "zoom" | "cut", it: Z
   const start = { t0: it.t0, t1: it.t1 };
   const x0 = e.clientX;
   let moved = false;
-  el.setPointerCapture(e.pointerId);
+  // on the window: the block under the pointer is redrawn while it moves (a capture on it would end)
   const mv = (ev: PointerEvent): void => {
     const dt = ((ev.clientX - x0) / tlInner.clientWidth) * dur;
     if (!moved && Math.abs(ev.clientX - x0) > 3) {
@@ -841,8 +868,10 @@ function dragBlock(e: PointerEvent, el: HTMLElement, kind: "zoom" | "cut", it: Z
     paint();
   };
   const upf = (): void => {
-    el.removeEventListener("pointermove", mv);
-    el.removeEventListener("pointerup", upf);
+    window.removeEventListener("pointermove", mv);
+    window.removeEventListener("pointerup", upf);
+    window.removeEventListener("pointercancel", upf);
+    document.body.style.cursor = "";
     if (moved) {
       if (kind === "cut") P().cuts = normalizeCuts(P().cuts, dur);
       else P().zooms.sort((a, c) => a.t0 - c.t0);
@@ -854,8 +883,10 @@ function dragBlock(e: PointerEvent, el: HTMLElement, kind: "zoom" | "cut", it: Z
     if (kind === "zoom") openZoom(it as Zoom);
     else openCut(it as Cut);
   };
-  el.addEventListener("pointermove", mv);
-  el.addEventListener("pointerup", upf);
+  document.body.style.cursor = edge === "m" ? "grabbing" : "ew-resize";
+  window.addEventListener("pointermove", mv);
+  window.addEventListener("pointerup", upf);
+  window.addEventListener("pointercancel", upf);
 }
 
 function placePop(pop: HTMLElement, anchor: Element): void {

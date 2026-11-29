@@ -15,17 +15,15 @@ export function Icon({ name, className = "", scale = 1 }: { name: string; classN
   );
 }
 
-/** LuxCast's mark: the four corners that frame a recording around Lux's spark (as the app icon). */
+/** LuxCast's mark (as the app icon): the frame's square corners around Lux's spark, the timeline under it. */
 export function Logo({ size = 22 }: { size?: number }) {
   return (
     <svg className="logo" width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
-      <g fill="none" stroke="#ede8e1" strokeWidth="2.2" strokeLinecap="round">
-        <path d="M2 8.5V6a2.5 2.5 0 0 1 2.5-2.5H7" />
-        <path d="M17 3.5h2.5A2.5 2.5 0 0 1 22 6v2.5" />
-        <path d="M22 15.5V18a2.5 2.5 0 0 1-2.5 2.5H17" />
-        <path d="M7 20.5H4.5A2.5 2.5 0 0 1 2 18v-2.5" />
-      </g>
-      <path d="M12 7.2c.25 2.4 2.1 4.3 4.6 4.8-2.5.5-4.35 2.4-4.6 4.8-.25-2.4-2.1-4.3-4.6-4.8 2.5-.5 4.35-2.4 4.6-4.8Z" fill="#e09d69" />
+      <path d="M3 6.5V2.5H7M17 2.5H21V6.5M21 12V16H17M7 16H3V12" fill="none" stroke="#ede8e1" strokeWidth={2} />
+      <path d="M12 5.25c.22 2.1 1.75 3.7 4 4-2.25.3-3.78 1.9-4 4-.22-2.1-1.75-3.7-4-4 2.25-.3 3.78-1.9 4-4Z" fill="#e09d69" />
+      <path d="M3 20.5H14.5" stroke="#8c867e" strokeWidth={1.6} />
+      <path d="M14.5 20.5H21" stroke="#4a4743" strokeWidth={1.6} />
+      <path d="M14.5 18.3V22.7" stroke="#ede8e1" strokeWidth={1.6} />
     </svg>
   );
 }

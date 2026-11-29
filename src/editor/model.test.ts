@@ -1,6 +1,6 @@
 /** The editor's model (`bun test`). */
 import { describe, expect, test } from "bun:test";
-import { bounce, camera, clampCam, cutAt, DEFAULT_LOOK, frameRect, idleFade, keptRanges, lookOf, normalizeCuts, outDuration, outSize, panEase, pathAt, planZooms, projectOf, rampOf, shapeAt, smoothPath, spring, styleOf, toRecording, toVideo, type CursorLog, type Meta, type Zoom } from "./model.ts";
+import { bounce, camera, clampCam, cutAt, DEFAULT_LOOK, followCentres, frameRect, idleFade, keptRanges, lookOf, mix, normalizeCuts, outDuration, outSize, panEase, pathAt, planZooms, projectOf, rampOf, shapeAt, smoothPath, spring, styleOf, toRecording, toVideo, zoomEase, type CursorLog, type Meta, type Zoom } from "./model.ts";
 
 const meta: Meta = { id: "1", name: "Запись", created: 0, source: "area", w: 1920, h: 1080, fps: 60, duration_ms: 60_000, system_audio: true, mic: false };
 const log = (clicks: CursorLog["clicks"], moves: CursorLog["moves"] = []): CursorLog => ({ version: 1, w: 1920, h: 1080, moves, clicks, shapes: [[0, 0], [5000, -1], [6000, 1]], kinds: [] });
@@ -29,25 +29,31 @@ describe("auto-zoom", () => {
   test("clicks close in time and space make one zoom", () => {
     const z = planZooms(log([[10_000, 500, 400, 0, 80], [11_000, 600, 450, 0, 90], [12_500, 560, 420, 0, 70]]), 1920, 1080, 60, 1.5);
     expect(z.length).toBe(1);
-    expect(z[0].t0).toBe(9.5);
+    // in before the first click: 85 % of the way at it
+    expect(z[0].t0).toBeCloseTo(10 - 0.85 * rampOf(1.5), 3);
     expect(z[0].t1).toBe(14);
     expect([z[0].cx, z[0].cy]).toEqual([550, 425]);
     expect(z[0].auto).toBe(true);
+    expect(z[0].follow).toBe(true);
   });
-  test("far apart in space: two zooms, or the busier one when they are close in time", () => {
+  test("far apart in space: the busier one when close in time, two zooms when apart", () => {
     const far = planZooms(log([[10_000, 100, 100, 0, 80], [11_000, 1800, 1000, 0, 80]]), 1920, 1080, 60, 2.2);
     expect(far.length).toBe(1);
     const apart = planZooms(log([[10_000, 100, 100, 0, 80], [20_000, 1800, 1000, 0, 80]]), 1920, 1080, 60, 2.2);
     expect(apart.length).toBe(2);
+    // near in space and 2 s apart: one zoom that pans, not out and in
+    const near = planZooms(log([[10_000, 500, 400, 0, 80], [14_000, 700, 500, 0, 80]]), 1920, 1080, 60, 1.5);
+    expect(near.length).toBe(1);
   });
   test("right clicks, drags, the first moments and the stop click are left out", () => {
     const z = planZooms(log([[200, 500, 500, 0, 80], [8000, 500, 500, 1, 80], [9000, 500, 500, 0, 900], [59_500, 500, 500, 0, 80]]), 1920, 1080, 60, 1.5);
     expect(z).toEqual([]);
   });
-  test("a click right after the start waits for 2.5 s; short zooms last 1.8 s", () => {
+  test("a click soon after the start: the view is in by then; a zoom lasts at least 1.8 s", () => {
     const z = planZooms(log([[1000, 500, 500, 0, 80]]), 1920, 1080, 60, 1.5);
-    expect(z[0].t0).toBe(2.5);
-    expect(z[0].t1).toBeGreaterThanOrEqual(4.3);
+    expect(z[0].t0).toBeLessThan(0.1);
+    expect(z[0].t1 - z[0].t0).toBeGreaterThanOrEqual(1.8);
+    expect(camera(1, z, 1920, 1080, []).z).toBeGreaterThan(1.4);
   });
   test("clicks inside a cut make no zoom", () => {
     expect(planZooms(log([[10_000, 500, 500, 0, 80]]), 1920, 1080, 60, 1.5, [{ id: 1, t0: 9, t1: 11 }])).toEqual([]);
@@ -60,8 +66,11 @@ describe("the camera", () => {
     expect(spring(0)).toBe(0);
     expect(spring(1)).toBe(1);
     expect(spring(0.5)).toBeGreaterThan(0.8);
-    expect(rampOf(1)).toBeCloseTo(0.6);
-    const none = (): null => null;
+    expect(rampOf(1)).toBeCloseTo(0.9);
+    expect([zoomEase(0), zoomEase(1)]).toEqual([0, 1]);
+    expect(zoomEase(0.1)).toBeLessThan(0.1);
+    expect(zoomEase(0.5)).toBeGreaterThan(0.5);
+    const none: Array<[number, number, number]> = [];
     expect(camera(5, [k], 1920, 1080, none)).toEqual({ z: 1, cx: 960, cy: 540 });
     const mid = camera(10.2, [k], 1920, 1080, none);
     expect(mid.z).toBeGreaterThan(1);
@@ -71,18 +80,38 @@ describe("the camera", () => {
   });
   test("pans between zooms that follow each other", () => {
     const next: Zoom = { ...k, id: 2, t0: 14.5, t1: 18, cx: 1500, cy: 800 };
-    const c = camera(14.25, [k, next], 1920, 1080, () => null);
+    const c = camera(14.25, [k, next], 1920, 1080, []);
     expect(c.z).toBe(2);
     expect(c.cx).toBeGreaterThan(480);
     expect(c.cx).toBeLessThan(1440);
-    expect(camera(15, [k, next], 1920, 1080, () => null)).toEqual({ z: 2, cx: 1440, cy: 800 });
+    expect(camera(15, [k, next], 1920, 1080, [])).toEqual({ z: 2, cx: 1440, cy: 800 });
     expect(panEase(0)).toBe(0);
     expect(panEase(1)).toBe(1);
     expect(panEase(0.5)).toBeGreaterThan(0.7);
   });
-  test("follows the cursor", () => {
-    const f: Zoom = { ...k, follow: true };
-    expect(camera(12, [f], 1920, 1080, () => [1000, 500])).toEqual({ z: 2, cx: 1000, cy: 500 });
+  test("zooms into a point: it stays still on the screen", () => {
+    const a = { z: 1, cx: 960, cy: 540 };
+    const b = { z: 2, cx: 500, cy: 300 };
+    // the shared point (the one at the same screen place in both views)
+    const fx = (b.cx * b.z - a.cx * a.z) / (b.z - a.z);
+    for (const x of [0.25, 0.5, 0.75]) {
+      const m = mix(a, b, x);
+      const screen = (fx - m.cx) * m.z;
+      expect(screen).toBeCloseTo((fx - a.cx) * a.z, 6);
+    }
+  });
+  test("follows the cursor: still inside the middle of the view, gliding after it when it leaves", () => {
+    const f: Zoom = { ...k, cx: 600, cy: 400, follow: true };
+    // the cursor stays near the centre, then runs right
+    const path: Array<[number, number, number]> = [];
+    for (let ms = 9000; ms <= 20_000; ms += 10) path.push([ms, ms < 12_000 ? 620 : 1600, 410]);
+    const still = camera(11.5, [f], 1920, 1080, path);
+    expect(Math.round(still.cx)).toBe(600);
+    const later = camera(13.9, [f], 1920, 1080, path);
+    expect(later.cx).toBeGreaterThan(1000);
+    const view = 1920 / (2 * f.z);
+    expect(1600 - later.cx).toBeLessThanOrEqual(view);
+    expect(followCentres(f, 1920, 1080, path)).toBe(followCentres(f, 1920, 1080, path));
     expect(clampCam({ z: 4, cx: 0, cy: 2000 }, 1920, 1080)).toEqual({ z: 4, cx: 240, cy: 945 });
   });
 });
@@ -92,6 +121,14 @@ describe("the cursor", () => {
     const moves: CursorLog["moves"] = [[0, 0, 0], [100, 100, 0], [1000, 100, 0]];
     expect(smoothPath(moves, 0)).toEqual(moves);
     const p = smoothPath(moves, 0.6);
+    // no lag: halfway through a move the smoothed cursor is as far as the real one
+    const fast: Array<[number, number, number]> = [];
+    for (let ms = 0; ms <= 2000; ms += 10) fast.push([ms, ms < 500 ? 0 : ms < 1000 ? (ms - 500) * 2 : 1000, 0]);
+    const q = smoothPath(fast, 0.6);
+    expect(Math.abs(pathAt(q, 750)![0] - 500)).toBeLessThan(30);
+    // and on a click it is exactly where the click is
+    const clicked = smoothPath(fast, 1, [[700, 400, 0, 0, 80]]);
+    expect(Math.abs(pathAt(clicked, 700)![0] - 400)).toBeLessThan(2);
     const at = pathAt(p, 150)!;
     expect(at[0]).toBeGreaterThan(0);
     expect(at[0]).toBeLessThan(100);
@@ -123,6 +160,8 @@ describe("the project", () => {
     const p = projectOf({ name: " Демо ", zooms: [{ id: 1, t0: 1, t1: 99, z: 9, cx: 5000, cy: 10, follow: 1 }, { t0: 5, t1: 5.1 }], cuts: [{ id: 1, t0: 0, t1: 2 }], volume: { system: 3 } }, meta, { radius: 20 });
     expect(p.name).toBe("Демо");
     expect(p.zooms).toEqual([{ id: 1, t0: 1, t1: 60, z: 3, cx: 1920, cy: 10, follow: true, auto: false }]);
+    const old = projectOf({ zooms: [{ id: 2, t0: 1, t1: 3, z: 1.5, cx: 10, cy: 10, follow: false, auto: true }] }, meta, null);
+    expect(old.zooms[0].follow).toBe(true);
     expect(p.cuts.length).toBe(1);
     expect(p.volume).toEqual({ system: 2, mic: 1 });
     expect(p.look.radius).toBe(20);

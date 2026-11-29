@@ -1,6 +1,7 @@
-"""Draws LuxCast's icon: the four corners that frame what is recorded (as the picker's corners while a
-recording goes) around Lux's four-point spark, on nothing (no plate under it, as LuxMorph's).
-At 16 and 24 px (and in the tray) the corners get thicker and the spark bigger, so it still reads.
+"""Draws LuxCast's icon, in LuxShot's family: the ink plate, the selection's square corners and Lux's
+four-point spark; under the frame, a timeline: the part played in ash, the rest darker, the playhead in
+paper. The frame is wider than tall (a screen), so next to LuxShot's square frame it is told apart, the
+timeline too at 16 px. At 16 and 24 px (and in the tray) the lines get thicker and the spark bigger.
 
 Writes into src-tauri/icons: icon-source.png (1024 px), icon.png (512), 128x128@2x.png, 128x128.png,
 32x32.png, icon.ico and tray.png (64 px, the small drawing).
@@ -10,7 +11,10 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
+INK = (17, 17, 17, 255)
 PAPER = (237, 232, 225, 255)
+ASH = (140, 134, 126, 255)
+LINE = (74, 71, 67, 255)
 APRICOT = (224, 157, 105, 255)
 OUT = Path(__file__).resolve().parent.parent / "src-tauri" / "icons"
 
@@ -30,25 +34,16 @@ def spark(d: ImageDraw.ImageDraw, cx: float, cy: float, r: float) -> None:
     d.polygon(pts, fill=APRICOT)
 
 
-def corners(d: ImageDraw.ImageDraw, s: float, inset: float, arm: float, thick: float, radius: float) -> None:
-    """Four L-shaped corners with rounded outer bends around a 16:12.5 frame."""
-    w = s - 2 * inset
-    h = w * 0.78
-    x0, y0 = inset, (s - h) / 2
-    x1, y1 = x0 + w, y0 + h
-    r = radius
-    for (cx, cy, sx, sy) in ((x0, y0, 1, 1), (x1, y0, -1, 1), (x0, y1, 1, -1), (x1, y1, -1, -1)):
-        # the bend: a quarter ring of the stroke's width, centred r in from the corner
-        ox, oy = cx + sx * r, cy + sy * r
-        start = {(1, 1): 180, (-1, 1): 270, (1, -1): 90, (-1, -1): 0}[(sx, sy)]
-        d.arc((ox - r, oy - r, ox + r, oy + r), start, start + 90, fill=PAPER, width=int(thick))
-        # the two arms, from where the bend ends
-        hx0, hx1 = sorted((ox, cx + sx * arm))
-        hy0, hy1 = sorted((cy, cy + sy * thick))
-        d.rectangle((hx0, hy0, hx1, hy1), fill=PAPER)
-        vx0, vx1 = sorted((cx, cx + sx * thick))
-        vy0, vy1 = sorted((oy, cy + sy * arm))
-        d.rectangle((vx0, vy0, vx1, vy1), fill=PAPER)
+def box(x0: float, y0: float, x1: float, y1: float) -> tuple[float, float, float, float]:
+    """ImageDraw.rectangle wants x0 <= x1 and y0 <= y1."""
+    return (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+
+
+def corners(d: ImageDraw.ImageDraw, x0: float, y0: float, x1: float, y1: float, w: float, a: float) -> None:
+    """Four square L corners (as LuxShot's) on the frame x0..x1, y0..y1."""
+    for cx, cy, dx, dy in ((x0, y0, 1, 1), (x1, y0, -1, 1), (x0, y1, 1, -1), (x1, y1, -1, -1)):
+        d.rectangle(box(cx, cy, cx + dx * a, cy + dy * w), fill=PAPER)
+        d.rectangle(box(cx, cy, cx + dx * w, cy + dy * a), fill=PAPER)
 
 
 def draw(size: int, small: bool) -> Image.Image:
@@ -56,12 +51,22 @@ def draw(size: int, small: bool) -> Image.Image:
     s = size * k
     img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
+    d.rounded_rectangle((0, 0, s - 1, s - 1), radius=(0.2 if small else 0.22) * s, fill=INK)
     if small:
-        corners(d, s, inset=0.03 * s, arm=0.33 * s, thick=0.13 * s, radius=0.15 * s)
-        spark(d, s / 2, s / 2, 0.27 * s)
+        x0, x1, y0, y1 = 0.13 * s, 0.87 * s, 0.13 * s, 0.62 * s
+        w, a, star = 0.1 * s, 0.22 * s, 0.2 * s
+        ty, th, pw, ph = 0.8 * s, 0.07 * s, 0.07 * s, 0.09 * s
     else:
-        corners(d, s, inset=0.06 * s, arm=0.25 * s, thick=0.07 * s, radius=0.11 * s)
-        spark(d, s / 2, s / 2, 0.2 * s)
+        x0, x1, y0, y1 = 0.17 * s, 0.83 * s, 0.17 * s, 0.64 * s
+        w, a, star = 0.065 * s, 0.17 * s, 0.15 * s
+        ty, th, pw, ph = 0.78 * s, 0.035 * s, 0.03 * s, 0.07 * s
+    corners(d, x0, y0, x1, y1, w, a)
+    spark(d, s / 2, (y0 + y1) / 2, star)
+    # the timeline: played (ash) up to the playhead, the rest in the line colour
+    px = x0 + (x1 - x0) * 0.62
+    d.rectangle((x0, ty - th / 2, x1, ty + th / 2), fill=LINE)
+    d.rectangle((x0, ty - th / 2, px, ty + th / 2), fill=ASH)
+    d.rectangle((px - pw / 2, ty - ph, px + pw / 2, ty + ph), fill=PAPER)
     return img.resize((size, size), Image.LANCZOS)
 
 

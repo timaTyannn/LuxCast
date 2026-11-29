@@ -44,6 +44,8 @@ pub const MAIN: &str = "main";
 const EVENT_SETTINGS: &str = "luxcast://settings";
 /// To the window: show the settings.
 const EVENT_SHOW_SETTINGS: &str = "luxcast://show-settings";
+/// To the window: show the recordings (back from the editor).
+const EVENT_SHOW_RECORDS: &str = "luxcast://show-records";
 /// To every page: the recordings changed (a new one, a rename, a delete).
 pub const EVENT_LIBRARY: &str = "luxcast://library";
 /// The licences of what LuxCast carries (the fonts, OpenScreen's ideas), made by build.rs.
@@ -101,6 +103,8 @@ fn main() {
             editor_save,
             editor_style,
             bg_add,
+            bg_desktop,
+            editor_hub,
             export_track,
             export_samples,
             export_begin,
@@ -578,6 +582,26 @@ async fn bg_add(app: AppHandle, window: WebviewWindow) -> Result<Option<String>,
         let _ = (app, window);
         Err("Windows only".into())
     }
+}
+
+/// «Desktop» among the backgrounds: the wallpaper now joins the library; its name.
+#[tauri::command]
+async fn bg_desktop() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| backgrounds::add_desktop(&paths::backgrounds_dir())).await.map_err(|e| e.to_string())?
+}
+
+/// The editor's «Recordings»: back to the window with the list (the editor closes, its project saved).
+#[tauri::command]
+async fn editor_hub(app: AppHandle) {
+    let a = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        open_main(&a);
+        let _ = a.emit_to(MAIN, EVENT_SHOW_RECORDS, ());
+        let _ = a.emit_to(MAIN, EVENT_LIBRARY, ());
+        if let Some(w) = a.get_webview_window(editor::LABEL) {
+            let _ = w.close();
+        }
+    });
 }
 
 // ---------------------------------------------------------------- commands: the export

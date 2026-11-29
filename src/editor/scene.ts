@@ -19,9 +19,8 @@ export interface Ctx {
   meta: Meta;
   project: Project;
   log: CursorLog;
-  /** The cursor's smoothed path, and a calmer one for zooms that follow it. */
+  /** The cursor's smoothed path (zooms that follow the cursor follow it too). */
   path: Array<[number, number, number]>;
-  followPath: Array<[number, number, number]>;
   cells: Map<number, Cell>;
 }
 
@@ -33,7 +32,7 @@ export function sceneAt(t: number, W: number, H: number, c: Ctx): Scene {
   const { meta, project: p, log } = c;
   const look = p.look;
   const fr = frameRect(W, H, look, meta);
-  const cam = camera(t, p.zooms, meta.w, meta.h, (at) => pathAt(c.followPath, at * 1000));
+  const cam = camera(t, p.zooms, meta.w, meta.h, c.path);
   const vw = meta.w / cam.z;
   const vh = meta.h / cam.z;
   const vx = cam.cx - vw / 2;
