@@ -15,7 +15,7 @@ makes no network requests.
   screen. «PC sound» and «Microphone» switch the sound; a 3-2-1 and the recording starts. While it
   records, an area keeps four thin corners and a small plaque at the top shows the time, pause and
   «Stop». The corners and the plaque never get into the video; outside a recording every LuxCast window
-  can be screenshotted as usual.
+  can be screenshotted as usual. 30, 60 or 120 frames a second (120 only as fast as the monitor shows).
 - **A window, not a rectangle.** A recorded window is followed wherever it goes and seen even when
   something covers it.
 - **The cursor apart.** The picture is recorded without the cursor; its moves, clicks (left, right,
@@ -23,8 +23,10 @@ makes no network requests.
   so the editor draws it anew.
 - **The sound apart.** The PC's sound and the microphone are two tracks with their own volumes. Picture,
   sound and cursor run on one clock: they stay together, pauses included.
-- **The editor.** A background (a mesh or plain gradient, a colour, your own picture or your desktop's
-  wallpaper), padding, corner radius and shadow; the frame cropped to the part that matters; the cursor's
+- **The editor.** A background (a live one that moves with the video: aurora, silk, plasma, rays, grain,
+  threads, dither, mother-of-pearl, grid, hills; a mesh or plain gradient, a colour, your own picture or
+  your desktop's wallpaper), padding, corner radius and shadow; a colour filter on the recording (vivid,
+  warm, cool, film, faded, mono, noir, night) at the strength you set; the frame cropped to the part that matters; the cursor's
   size and smoothing, click rings, a bounce on click, hiding it when it stands still, a soft halo under
   it or a spotlight that dims the rest of the picture; auto-zoom on clicks
   (made once, «Auto-zoom again» redoes it) and your own zooms on the timeline, each with its depth, its
@@ -50,8 +52,8 @@ makes no network requests.
 - **Videos from elsewhere.** «Open a video…» brings in an MP4 (or MOV, M4V) made by another program:
   background, frame, zooms, cuts, speed, notes, subtitles and export work on it as on a recording;
   there is no cursor log, so the drawn cursor and auto-zoom stay off.
-- **Export.** MP4 (H.264 and AAC; 720p, 1080p, 1440p or the recording's own size; 30 or 60 frames a
-  second) or GIF (360p to 720p, 10 to 24 frames a second), faster than real time on the video card.
+- **Export.** MP4 (H.264 and AAC; 720p, 1080p, 1440p or the recording's own size; 30, 60 or 120
+  frames a second) or GIF (360p to 720p, 10 to 24 frames a second), faster than real time on the video card.
   The preview and the export use the same drawing, so the file is what you saw. The sound can be evened
   out to −14 LUFS (as YouTube plays), its peaks kept under −1 dBFS.
 - **Recordings** are listed in the window: open, rename, show in Explorer, delete (into the Recycle Bin;
@@ -153,7 +155,8 @@ main screen, the whole screen and the taskbar for real into a temporary folder (
 
 `LuxCast.exe --selftest gpu` checks WebGPU and WebCodecs in the real WebView2, and
 `--selftest record 4` then `--selftest export <id>` record and export for real, `--selftest import
-<file.mp4>` brings a video in; all in a hidden window,
+<file.mp4>` brings a video in, `--selftest listopen <id>` opens a recording the way a click in the list
+does; all in a hidden window,
 with `LUXCAST_HOME` pointing at a folder of their own.
 
 ## How it is put together

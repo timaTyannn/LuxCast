@@ -14,8 +14,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { setLang, t, size as fmtSize } from "../common/i18n.ts";
 import { svg } from "../common/icons.ts";
 import { runExport, type Choice } from "./exporter.ts";
-import { background, bgUrl, call as invoke, COLORS, demo, fileUrl, GRADIENTS, MESHES, meshCss, open, prepare, type Opened } from "./load.ts";
-import { areaOf, BUILTIN_PRESETS, camera, cropOf, findPauses, lookOf, cutAt, keptRanges, NOTE_COLORS, normalizeCuts, normalizeSpeeds, outDuration, outSize, pathAt, planZooms, rateAt, smoothPath, SPEEDS, styleOf, toRecording, toVideo, ZOOM_DEPTHS, type Area, type Aspect, type Cut, type Note, type NoteColor, type NoteKind, type Project, type Speed, type Voice, type Zoom } from "./model.ts";
+import { background, bgUrl, call as invoke, COLORS, demo, fileUrl, GRADIENTS, LIVES, liveCss, MESHES, meshCss, open, prepare, type Opened } from "./load.ts";
+import { areaOf, BUILTIN_PRESETS, camera, cropOf, FILTERS, findPauses, lookOf, cutAt, keptRanges, NOTE_COLORS, normalizeCuts, normalizeSpeeds, outDuration, outSize, pathAt, planZooms, rateAt, smoothPath, SPEEDS, styleOf, toRecording, toVideo, ZOOM_DEPTHS, type Area, type Aspect, type Cut, type Note, type NoteColor, type NoteKind, type Project, type Speed, type Voice, type Zoom } from "./model.ts";
 import { Renderer } from "./render.ts";
 import { cardScene, sceneAt } from "./scene.ts";
 
@@ -116,6 +116,8 @@ async function boot(): Promise<void> {
     return;
   }
   viewCtx = r.attach(view);
+  // the demo (a plain browser) can draw any background alone, to look at them side by side
+  if (demo) Object.assign(window, { luxBgPicture: async (bg: string, w: number, h: number, t: number) => URL.createObjectURL(await r!.picture(await background(bg), w, h, t)) });
   window.addEventListener("resize", () => {
     layout();
     paint();
@@ -380,6 +382,26 @@ function setCleanSources(): void {
   for (const a of voiceAudio.values()) a.pause();
   voiceAudio.clear();
   syncSounds(!video.paused, true);
+}
+
+/** The live backgrounds' swatches: each drawn once by the renderer (a still at 6 s), kept for the session. */
+const livePics = new Map<string, string>();
+let livePicsBusy = false;
+async function drawLivePics(done: () => void): Promise<void> {
+  if (livePicsBusy || !r) return;
+  livePicsBusy = true;
+  try {
+    for (const l of LIVES) {
+      if (livePics.has(l.id)) continue;
+      const blob = await r.picture(await background(`live:${l.id}`), 76, 76, 6);
+      livePics.set(l.id, URL.createObjectURL(blob));
+    }
+  } catch (e) {
+    uiLog(`live swatches: ${String(e)}`);
+  } finally {
+    livePicsBusy = false;
+  }
+  done();
 }
 
 /** The side panel's «Pauses»: the dead stretches found, cut out or played at 4× in one go. */
@@ -1123,6 +1145,7 @@ function buildSide(): void {
   pr.append(chips);
   // the background
   const bg = section(t("edBg"));
+  let motionRow: HTMLElement | null = null;
   // a mesh is among the gradients
   let shown = look().bg.split(":")[0].replace("mesh", "gradient");
   const sw = $("div", "ed-swatches");
@@ -1147,6 +1170,14 @@ function buildSide(): void {
       for (const m of MESHES) add(`mesh:${m.id}`, meshCss(m.id), m[lang()]);
       for (const g of GRADIENTS) add(`gradient:${g.id}`, `linear-gradient(135deg, ${g.a}, ${g.b})`, g[lang()]);
     }
+    if (shown === "live") {
+      for (const l of LIVES) {
+        const pic = livePics.get(l.id);
+        add(`live:${l.id}`, pic ? `center / cover url("${pic}")` : liveCss(l.id), l[lang()]);
+      }
+      if (livePics.size < LIVES.length) void drawLivePics(() => shown === "live" && paintSwatches());
+    }
+    if (motionRow) motionRow.style.display = shown === "live" ? "" : "none";
     if (shown === "color") for (const c of COLORS) add(`color:${c.id}`, c.c, c[lang()]);
     if (shown === "image") {
       // the desktop's wallpaper: copied into the library when picked
@@ -1178,12 +1209,39 @@ function buildSide(): void {
       sw.append(plus);
     }
   };
-  segs(bg, [["gradient", t("edGradient")], ["color", t("edColor")], ["image", t("edImage")]] as Array<[string, string]>, () => shown, (v) => {
+  segs(bg, [["live", t("edLive")], ["gradient", t("edGradient")], ["color", t("edColor")], ["image", t("edImage")]] as Array<[string, string]>, () => shown, (v) => {
     shown = v;
     paintSwatches();
   });
   bg.append(sw);
+  slider(bg, t("edBgMotion"), 0, 1, () => look().bgMotion, (v) => (look().bgMotion = v), pct);
+  motionRow = bg.lastElementChild as HTMLElement;
+  motionRow.classList.add("ed-gap");
   paintSwatches();
+  // the recording's colour filter
+  const fi = section(t("edFilter"));
+  const fchips = $("div", "ed-chips");
+  const paintFilters = (): void => {
+    for (const b of fchips.children) b.classList.toggle("on", (b as HTMLElement).dataset.id === look().filter);
+    amountRow?.classList.toggle("off", look().filter === "none");
+  };
+  for (const f of FILTERS) {
+    const b = $("button", "ed-chip", `<span>${esc(f[lang()])}</span>`) as HTMLButtonElement;
+    b.type = "button";
+    b.dataset.id = f.id;
+    b.addEventListener("click", () => {
+      snapshot();
+      look().filter = f.id;
+      paintFilters();
+      commit(true);
+    });
+    fchips.append(b);
+  }
+  fi.append(fchips);
+  slider(fi, t("edFilterAmount"), 0, 1, () => look().filterAmount, (v) => (look().filterAmount = v), pct);
+  const amountRow = fi.lastElementChild as HTMLElement;
+  amountRow.classList.add("ed-gap");
+  paintFilters();
   // the frame
   const fr = section(t("edFrame"));
   slider(fr, t("edPadding"), 0, 0.2, () => look().padding, (v) => (look().padding = v), pct);
@@ -1989,7 +2047,7 @@ function buildExport(): void {
   const src = outSize(P().look.aspect, area.h, area)[1];
   const sizes: Array<[number, string]> = choice.format === "gif" ? [[360, "360p"], [480, "480p"], [720, "720p"]] : [[720, "720p"], [1080, "1080p"], [1440, "1440p"], ...(src === 720 || src === 1080 || src === 1440 ? [] : ([[src, t("exSource")]] as Array<[number, string]>))];
   segs(row(t("exSize")), sizes, () => choice.height, (v) => (choice.height = v));
-  segs(row(t("exFps")), (choice.format === "gif" ? [10, 15, 24] : [30, 60]).map((f) => [f, String(f)] as [number, string]), () => choice.fps, (v) => (choice.fps = v));
+  segs(row(t("exFps")), (choice.format === "gif" ? [10, 15, 24] : [30, 60, 120]).map((f) => [f, String(f)] as [number, string]), () => choice.fps, (v) => (choice.fps = v));
   if (choice.format === "mp4") {
     const lb = $("button", `ed-toggle${choice.loudness ? " on" : ""}`, `<span>${esc(t("exLoudness"))}</span><i></i>`) as HTMLButtonElement;
     lb.type = "button";

@@ -205,6 +205,49 @@ fn editor_live(app: &tauri::AppHandle, id: String) {
     });
 }
 
+/// `--selftest listopen <id>`: the main window, hidden, opens a recording the way a click on its card does
+/// (the page's IPC call); the editor must appear and the main thread stay free.
+fn list_open(app: &tauri::AppHandle, id: String) {
+    use std::time::Duration;
+    crate::record::NEVER_SHOW.store(true, std::sync::atomic::Ordering::SeqCst);
+    let said: std::sync::Arc<std::sync::Mutex<String>> = std::sync::Arc::default();
+    let s2 = said.clone();
+    let built = WebviewWindowBuilder::new(app, crate::MAIN, WebviewUrl::App("index.html".into()))
+        .visible(false)
+        .skip_taskbar(true)
+        .decorations(false)
+        .on_document_title_changed(move |_, t| *s2.lock().unwrap() = t)
+        .build();
+    let main = match built {
+        Ok(w) => w,
+        Err(e) => {
+            println!("{}", serde_json::json!({ "what": "listopen", "ok": false, "error": format!("main window: {e}") }));
+            app.exit(2);
+            return;
+        }
+    };
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        let js = format!("window.__TAURI_INTERNALS__.invoke('editor_open', {{ id: {} }}).then(() => document.title = 'OPENED', (e) => document.title = 'ERR ' + e)", serde_json::json!(id));
+        let _ = main.eval(js);
+        let mut waited = None;
+        for i in 0..80 {
+            std::thread::sleep(Duration::from_millis(100));
+            if handle.get_webview_window(crate::editor::LABEL).is_some() {
+                waited = Some(i * 100);
+                break;
+            }
+        }
+        let answer = said.lock().unwrap().clone();
+        let p = probe(&handle, crate::MAIN, 4);
+        let ok = waited.is_some() && p["ok"].as_bool().unwrap_or(false);
+        let report = serde_json::json!({ "what": "listopen", "ok": ok, "editor_ms": waited, "answer": answer, "main": p });
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        handle.exit(if ok { 0 } else { 1 });
+    });
+}
+
 pub fn run(what: String, id: Option<String>) {
     #[cfg(windows)]
     if what == "record" {
@@ -260,6 +303,8 @@ pub fn run(what: String, id: Option<String>) {
             crate::app_view,
             crate::record_state,
             crate::pick_info,
+            crate::library_list,
+            crate::editor_open,
             crate::editor_info,
             crate::editor_save,
             crate::export_track,
@@ -299,6 +344,10 @@ pub fn run(what: String, id: Option<String>) {
             }
             if what == "editorlive" {
                 editor_live(app.handle(), id.clone().unwrap_or_default());
+                return Ok(());
+            }
+            if what == "listopen" {
+                list_open(app.handle(), id.clone().unwrap_or_default());
                 return Ok(());
             }
             let url = format!("editor.html?selftest={what}{}", id.as_ref().map(|i| format!("&id={i}")).unwrap_or_default());

@@ -1,6 +1,6 @@
 /** The editor's model (`bun test`). */
 import { describe, expect, test } from "bun:test";
-import { apply3, areaOf, cardOf, findPauses, keyAt, keyCaps, srtOf, bounce, invert3, squareToQuad, tiltQuad, camera, clampCam, cropOf, cutAt, noteAlpha, noteOf, normalizeSpeeds, pieces, rateAt, speedOf, DEFAULT_LOOK, followCentres, frameRect, idleFade, keptRanges, lookOf, mix, normalizeCuts, outDuration, outSize, panEase, pathAt, planZooms, projectOf, rampOf, shapeAt, smoothPath, spring, styleOf, toRecording, toVideo, zoomEase, type CursorLog, type Meta, type Zoom } from "./model.ts";
+import { apply3, areaOf, cardOf, filterMatrix, findPauses, IDENTITY_MATRIX, keyAt, keyCaps, srtOf, bounce, invert3, squareToQuad, tiltQuad, camera, clampCam, cropOf, cutAt, noteAlpha, noteOf, normalizeSpeeds, pieces, rateAt, speedOf, DEFAULT_LOOK, followCentres, frameRect, idleFade, keptRanges, lookOf, mix, normalizeCuts, outDuration, outSize, panEase, pathAt, planZooms, projectOf, rampOf, shapeAt, smoothPath, spring, styleOf, toRecording, toVideo, zoomEase, type CursorLog, type Meta, type Zoom } from "./model.ts";
 
 const meta: Meta = { id: "1", name: "Запись", created: 0, source: "area", w: 1920, h: 1080, fps: 60, duration_ms: 60_000, system_audio: true, mic: false };
 const log = (clicks: CursorLog["clicks"], moves: CursorLog["moves"] = []): CursorLog => ({ version: 1, w: 1920, h: 1080, moves, clicks, shapes: [[0, 0], [5000, -1], [6000, 1]], kinds: [] });
@@ -154,7 +154,7 @@ describe("the project", () => {
     const l = lookOf({ bg: "image:bg-1.png", padding: 5, aspect: "21:9", cursorShow: "yes" });
     expect([l.bg, l.padding, l.aspect, l.cursorShow]).toEqual(["image:bg-1.png", 0.2, "auto", true]);
     expect(lookOf({ bg: "image:../x" }).bg).toBe(DEFAULT_LOOK.bg);
-    expect(Object.keys(styleOf(DEFAULT_LOOK)).length).toBe(24);
+    expect(Object.keys(styleOf(DEFAULT_LOOK)).length).toBe(27);
   });
   test("a saved project is read back inside the recording", () => {
     const p = projectOf({ name: " Демо ", zooms: [{ id: 1, t0: 1, t1: 99, z: 9, cx: 5000, cy: 10, follow: 1 }, { t0: 5, t1: 5.1 }], cuts: [{ id: 1, t0: 0, t1: 2 }], volume: { system: 3 } }, meta, { radius: 20 });
@@ -330,5 +330,31 @@ describe("pauses", () => {
     expect(findPauses(levels, log([], moves), 20)).toEqual([]);
     const cut = findPauses(levels, log([]), 20, [{ id: 1, t0: 6, t1: 9 }]);
     expect(cut.map(([a, b]) => [+a.toFixed(2), +b.toFixed(2)])).toEqual([[5.3, 6], [9, 10.7]]);
+  });
+});
+
+describe("filters", () => {
+  const apply = (m: number[], c: [number, number, number]): number[] => [0, 1, 2].map((i) => m[i * 4] * c[0] + m[i * 4 + 1] * c[1] + m[i * 4 + 2] * c[2] + m[i * 4 + 3]);
+  test("none and zero strength change nothing", () => {
+    expect(filterMatrix("none", 1)).toEqual(IDENTITY_MATRIX);
+    expect(filterMatrix("vivid", 0)).toEqual(IDENTITY_MATRIX);
+    expect(filterMatrix("nope", 1)).toEqual(IDENTITY_MATRIX);
+  });
+  test("mono makes grey, keeping white white", () => {
+    const [r, g, b] = apply(filterMatrix("mono", 1), [0.9, 0.2, 0.1]);
+    expect(Math.abs(r - g) < 1e-6 && Math.abs(g - b) < 1e-6).toBe(true);
+    const w = apply(filterMatrix("mono", 1), [1, 1, 1]);
+    expect(w.every((v) => Math.abs(v - 1.025) < 1e-6)).toBe(true);
+  });
+  test("warm warms, half strength is half way", () => {
+    const [r, , b] = apply(filterMatrix("warm", 1), [0.5, 0.5, 0.5]);
+    expect(r > 0.5 && b < 0.5).toBe(true);
+    const half = apply(filterMatrix("warm", 0.5), [0.5, 0.5, 0.5]);
+    expect(Math.abs(half[0] - (0.5 + r) / 2) < 1e-6).toBe(true);
+  });
+  test("a saved look keeps its filter and motion, unknown ones fall back", () => {
+    const l = lookOf({ filter: "film", filterAmount: 0.4, bgMotion: 2, bg: "live:silk" });
+    expect([l.filter, l.filterAmount, l.bgMotion, l.bg]).toEqual(["film", 0.4, 1, "live:silk"]);
+    expect(lookOf({ filter: "x" }).filter).toBe("none");
   });
 });

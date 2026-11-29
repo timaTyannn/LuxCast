@@ -5,7 +5,7 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 import { runExport } from "./exporter.ts";
-import { open, prepare } from "./load.ts";
+import { background, open, prepare } from "./load.ts";
 import { Renderer } from "./render.ts";
 
 export async function run(what: string, id: string | null): Promise<void> {
@@ -45,6 +45,11 @@ export async function run(what: string, id: string | null): Promise<void> {
       o.ctx.project.intro = { title: "LuxCast", sub: "Проверка заставки", dur: 1 };
       o.ctx.project.outro = { title: "Спасибо за просмотр", sub: "", dur: 1 };
       report.fx = await runExport(r, o.ctx, o.info.id, { format: "mp4", height: 720, fps: 30, loudness: true }, () => undefined, () => false);
+      // a live background moving behind, a colour filter, 120 frames a second
+      o.ctx.project.look.bg = "live:silk";
+      o.ctx.project.look.filter = "film";
+      r.setBackground(await background("live:silk"));
+      report.live = await runExport(r, o.ctx, o.info.id, { format: "mp4", height: 1080, fps: 120, loudness: false }, () => undefined, () => false);
     } catch (e) {
       report.error = String(e instanceof Error ? `${e.name}: ${e.message}` : e);
     }

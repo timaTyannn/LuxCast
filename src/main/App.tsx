@@ -8,9 +8,8 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { setLang, t } from "../common/i18n.ts";
 import { mountGlow } from "../common/glow.ts";
-import { Icon, Kc, KeyButton, Logo } from "../common/ui.tsx";
+import { Icon, Kc, Logo } from "../common/ui.tsx";
 import { call, tauri, type Item, type RecordState, type View } from "./api.ts";
-import { LinkButton } from "./parts.tsx";
 import { RecordTab } from "./Record.tsx";
 import { SettingsTab } from "./Settings.tsx";
 
@@ -131,21 +130,6 @@ export function App() {
       ) : (
         <RecordTab view={view} items={items} rec={rec} change={change} start={start} reload={reload} setError={setError} error={error} />
       )}
-
-      <footer className="flex h-10 flex-none items-center gap-[22px] border-t border-l1 pr-7 pl-9">
-        {tab === "record" ? (
-          <>
-            <KeyButton keys={["1", "2", "3"]} label={`${t("modeArea")}, ${t("modeWindow")}, ${t("modeScreen")}`} />
-            {view.settings.key_record ? <KeyButton keys={[view.settings.key_record.toUpperCase().replace("SUPER", "WIN")]} label={t("keyRecord")} /> : null}
-            <KeyButton keys={["ESC"]} label={t("footHide")} />
-          </>
-        ) : (
-          <KeyButton keys={["ESC"]} label={t("footBack")} />
-        )}
-        <span className="flex-1" />
-        <span className="font-mono text-[11px] text-l2">v{view.version}</span>
-        <LinkButton onClick={() => void call("app_quit")}>{t("quit")}</LinkButton>
-      </footer>
     </div>
   );
 }

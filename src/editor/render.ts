@@ -19,8 +19,12 @@ export interface Blob {
   c: Rgb;
 }
 
-/** The background. A mesh: up to four soft patches of colour over a base, as modern wallpapers. */
-export type Bg = { kind: "color"; c: Rgb } | { kind: "gradient"; a: Rgb; b: Rgb } | { kind: "image"; bitmap: ImageBitmap } | { kind: "mesh"; base: Rgb; blobs: Blob[] };
+/**
+ * The background. A mesh: up to four soft patches of colour over a base, as modern wallpapers. Live: a
+ * pattern drawn by the shader (`style`, see LIVE in the WGSL) in a base and four colours, moving with
+ * the scene's `bgT`.
+ */
+export type Bg = { kind: "color"; c: Rgb } | { kind: "gradient"; a: Rgb; b: Rgb } | { kind: "image"; bitmap: ImageBitmap } | { kind: "mesh"; base: Rgb; blobs: Blob[] } | { kind: "live"; style: number; base: Rgb; pal: Rgb[] };
 
 /** A sprite: a picture from the atlas (a cursor) or a click ring, in the frame's px. */
 export interface Sprite {
@@ -52,6 +56,10 @@ export interface Scene {
   hinv: number[];
   /** Parts of the recording hidden under a mosaic (0 … 1 of its size: x0, y0, x1, y1), at most 8. */
   blurs: Array<[number, number, number, number]>;
+  /** A live background's time (s, already × its motion). */
+  bgT: number;
+  /** The recording's colour filter: a 3 × 4 matrix, row by row. */
+  filter: number[];
   sprites: Sprite[];
   /** Drawn with Canvas 2D over everything (the notes, the camera), W × H; none when nothing is there. */
   layer: ((g: OffscreenCanvasRenderingContext2D) => void) | null;
@@ -78,6 +86,10 @@ struct U {
   hinv1: vec4f,
   hinv2: vec4f,
   blurs: array<vec4f, 8>,
+  live: vec4f,
+  fm0: vec4f,
+  fm1: vec4f,
+  fm2: vec4f,
 };
 
 // a hidden part: its point moved to the middle of its mosaic block (about 12 blocks across the part)
@@ -110,6 +122,172 @@ fn grain(p: vec2f) -> f32 {
   return (fract(sin(dot(p, vec2f(12.9898, 78.233))) * 43758.5453) - 0.5) * (3.0 / 255.0);
 }
 
+// ---- live backgrounds: value noise and its octaves, the palette as one cycle of four colours
+fn h21(p: vec2f) -> f32 {
+  var q = fract(p * vec2f(123.34, 456.21));
+  q += dot(q, q + 45.32);
+  return fract(q.x * q.y);
+}
+fn vnoise(p: vec2f) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let w = f * f * (3.0 - 2.0 * f);
+  let a = h21(i);
+  let b = h21(i + vec2f(1.0, 0.0));
+  let c = h21(i + vec2f(0.0, 1.0));
+  let d = h21(i + vec2f(1.0, 1.0));
+  return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
+}
+fn fbm(p0: vec2f) -> f32 {
+  var p = p0;
+  var a = 0.5;
+  var s = 0.0;
+  for (var i = 0; i < 5; i++) {
+    s += a * vnoise(p);
+    p = vec2f(1.6 * p.x - 1.2 * p.y, 1.2 * p.x + 1.6 * p.y) + vec2f(1.7, 9.2);
+    a *= 0.5;
+  }
+  return s;
+}
+fn fbm3(p0: vec2f) -> f32 {
+  var p = p0;
+  var a = 0.5;
+  var s = 0.0;
+  for (var i = 0; i < 3; i++) {
+    s += a * vnoise(p);
+    p = vec2f(1.6 * p.x - 1.2 * p.y, 1.2 * p.x + 1.6 * p.y) + vec2f(1.7, 9.2);
+    a *= 0.5;
+  }
+  return s / 0.875;
+}
+fn pal(t: f32) -> vec3f {
+  let x = fract(t) * 4.0;
+  let i = u32(floor(x)) % 4u;
+  let f = smoothstep(0.0, 1.0, fract(x));
+  return mix(u.blobCol[i].rgb, u.blobCol[(i + 1u) % 4u].rgb, f);
+}
+
+// LIVE: 0 aurora, 1 silk, 2 plasma, 3 rays, 4 grain, 5 threads, 6 dither, 7 iridescent, 8 grid, 9 hills
+fn live(p: vec2f, t: f32) -> vec3f {
+  let q = p / u.size;
+  let aspect = u.size.x / u.size.y;
+  let st = vec2f(q.x * aspect, q.y);
+  let base = u.c0.rgb;
+  let s = u.live.x;
+  var col = base;
+  if (s < 0.5) {
+    // curtains of light: bright at their lower edge, fading upward, streaked, not across the whole width
+    col = mix(base + u.blobCol[2].rgb * 0.06, base * 0.5, q.y);
+    for (var k = 0; k < 4; k++) {
+      let kf = f32(k);
+      let x = st.x * 0.9 + kf * 1.9;
+      let edge = 0.18 + kf * 0.1 + 0.24 * (fbm3(vec2f(x * 0.7 + t * 0.04 * (kf + 1.0), kf * 3.1 + t * 0.02)) - 0.5);
+      let d = q.y - edge;
+      let up = select(exp(-d * d * 1400.0), exp(d * 3.2), d < 0.0);
+      let streak = 0.4 + 0.6 * pow(vnoise(vec2f(x * 14.0, t * 0.15 + kf * 7.0)), 1.4);
+      let there = smoothstep(0.25, 0.7, fbm3(vec2f(x * 0.5 + t * 0.03, kf * 7.0)));
+      col += pal(kf * 0.25 + 0.08 * sin(t * 0.05 + x)) * up * streak * there * 0.6;
+    }
+  } else if (s < 1.5) {
+    // silk: two waves bending each other, a satin sheen on the folds
+    let tt = t * 0.35;
+    let pp = st * 2.2;
+    let w1 = sin(pp.x * 1.1 + sin(pp.y * 1.6 + tt) * 1.4 + tt * 0.6);
+    let w2 = sin(pp.y * 1.9 + sin(pp.x * 1.3 - tt * 0.5) * 1.2 - tt * 0.4);
+    let w = w1 + w2;
+    let fold = 0.5 + 0.5 * sin(w * 2.0 + pp.x * 0.5);
+    let sheen = pow(fold, 8.0);
+    let shade = smoothstep(-2.0, 2.0, w);
+    col = mix(base, pal(0.03 + shade * 0.3), 0.3 + 0.55 * fold) + pal(0.5) * sheen * 0.3;
+  } else if (s < 2.5) {
+    // plasma: noise bent by noise bent by noise
+    let pp = st * 1.1;
+    let a = vec2f(fbm3(pp + vec2f(0.0, t * 0.05)), fbm3(pp + vec2f(5.2, 1.3) - vec2f(t * 0.04, 0.0)));
+    let b = vec2f(fbm3(pp + 2.6 * a + vec2f(1.7, 9.2) + vec2f(t * 0.03)), fbm3(pp + 2.6 * a + vec2f(8.3, 2.8)));
+    let f = fbm(pp + 2.4 * b);
+    col = mix(base, pal(f * 1.1 + b.x * 0.5), smoothstep(0.2, 0.8, f));
+    col += pal(b.y + 0.5) * smoothstep(0.55, 0.9, f) * 0.35;
+  } else if (s < 3.5) {
+    // rays: beams from above the top edge, flickering slowly, a glow where they come from
+    let src = vec2f(aspect * (0.5 + 0.15 * sin(t * 0.07)), -0.25);
+    let d = st - src;
+    let ang = atan2(d.x, d.y);
+    let dist = length(d);
+    let r1 = vnoise(vec2f(ang * 9.0 + 3.0, t * 0.2));
+    let r2 = vnoise(vec2f(ang * 23.0 - 5.0, -t * 0.13));
+    let rays = pow(r1 * 0.65 + r2 * 0.35, 2.2);
+    let fall = exp(-dist * 1.3) * (1.0 - smoothstep(0.2, 1.4, abs(ang)));
+    col = base + pal(0.1 + ang * 0.15) * rays * fall * 1.6 + pal(0.25) * exp(-dist * 3.0) * 0.4;
+  } else if (s < 4.5) {
+    // grain: four soft patches wandering, film grain over them
+    for (var k = 0u; k < 4u; k++) {
+      let kf = f32(k);
+      let c = vec2f(aspect * (0.5 + 0.38 * sin(t * (0.11 + kf * 0.03) + kf * 1.7)), 0.5 + 0.38 * cos(t * (0.09 + kf * 0.02) + kf * 2.3));
+      let dd = st - c;
+      let w = exp(-dot(dd, dd) / 0.22);
+      col = mix(col, u.blobCol[k].rgb, clamp(w, 0.0, 1.0) * 0.9);
+    }
+    col += (h21(floor(p / max(1.0, u.scale)) * 0.37 + vec2f(fract(t * 7.0) * 13.0)) - 0.5) * 0.1;
+  } else if (s < 5.5) {
+    // threads: thin lines flowing across, each its colour, a faint glow around
+    for (var k = 0; k < 14; k++) {
+      let kf = f32(k);
+      let y = 0.12 + kf * 0.058 + 0.07 * sin(st.x * (1.3 + kf * 0.07) + t * 0.35 + kf * 0.6) + 0.04 * (vnoise(vec2f(st.x * 1.2 + kf * 4.0, t * 0.12)) - 0.5);
+      let dpx = (q.y - y) * u.size.y;
+      let wpx = 1.1 * u.scale;
+      let line = exp(-dpx * dpx / (wpx * wpx));
+      let glow = exp(-abs(dpx) / (28.0 * u.scale)) * 0.05;
+      col += pal(kf / 14.0) * (line * 0.85 + glow);
+    }
+  } else if (s < 6.5) {
+    // dither: a slow noise field in three tones through a 4 × 4 ordered (Bayer) screen of 3 px cells
+    let cellpx = 3.0 * max(1.0, u.scale);
+    let cellp = floor(p / cellpx);
+    let sq = cellp * cellpx / u.size;
+    let sst = vec2f(sq.x * aspect, sq.y);
+    let f = fbm(sst * 2.2 + vec2f(t * 0.05, -t * 0.03) + vec2f(fbm(sst * 1.3 - vec2f(t * 0.02))));
+    var m = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+    let ix = u32(cellp.x) % 4u;
+    let iy = u32(cellp.y) % 4u;
+    let th = (m[iy * 4u + ix] + 0.5) / 16.0;
+    let lv = clamp((f - 0.28) * 2.6, 0.0, 1.0) * 2.0;
+    let level = floor(lv) + select(0.0, 1.0, fract(lv) > th);
+    col = select(select(u.blobCol[1].rgb, u.blobCol[0].rgb, level > 1.5), base, level < 0.5);
+  } else if (s < 7.5) {
+    // iridescent: a rainbow sheen on bent bands, tinted by the palette, pale
+    let pp = st * 1.3;
+    let n = fbm(pp * 1.4 + vec2f(t * 0.05, -t * 0.04));
+    let v = sin((pp.x * 1.2 + pp.y * 0.8) * 2.5 + n * 5.0 + t * 0.25);
+    let rb = 0.5 + 0.5 * cos(6.2831 * (vec3f(v * 0.12 + n * 0.5) + vec3f(0.0, 0.33, 0.67)));
+    col = mix(base, mix(rb, pal(n + v * 0.1), 0.55), 0.75);
+    col = mix(col, vec3f(1.0), 0.18 * (0.5 + 0.5 * v));
+  } else if (s < 8.5) {
+    // grid: thin lines every 44 px, lit by a light that wanders, darker at the edges
+    let cellpx = max(24.0, 44.0 * u.scale);
+    let fr = fract(p / cellpx);
+    let dl = min(min(fr.x, 1.0 - fr.x), min(fr.y, 1.0 - fr.y)) * cellpx;
+    let line = 1.0 - smoothstep(0.0, max(1.0, 1.3 * u.scale), dl);
+    let lc = vec2f(aspect * (0.5 + 0.35 * sin(t * 0.13)), 0.35 + 0.25 * cos(t * 0.1));
+    let dd = st - lc;
+    let glow = exp(-dot(dd, dd) * 2.5);
+    let vig = 1.0 - 0.5 * length(q - vec2f(0.5));
+    col = base * vig + u.blobCol[0].rgb * line * (0.06 + 0.55 * glow) + u.blobCol[1].rgb * glow * 0.22;
+  } else {
+    // hills: five layers of slow waves, the nearer ones lower and darker
+    let sky = mix(mix(base, u.blobCol[3].rgb, 0.5), base, smoothstep(0.0, 0.75, q.y));
+    col = sky;
+    for (var k = 0; k < 5; k++) {
+      let kf = f32(k);
+      let h = 0.42 + kf * 0.11 + 0.06 * sin(st.x * (1.2 + kf * 0.35) + t * 0.12 * (1.0 + kf * 0.3) + kf * 1.3) + 0.04 * (vnoise(vec2f(st.x * 2.0 + kf * 5.0, t * 0.05)) - 0.5);
+      let edge = (q.y - h) * u.size.y;
+      let a = smoothstep(-1.0, 1.0, edge);
+      var layer = mix(pal(kf * 0.18 + 0.02), sky, (1.0 - kf / 4.0) * 0.35);
+      layer *= 1.0 - 0.6 * clamp((q.y - h) * 2.5, 0.0, 1.0);
+      col = mix(col, layer, a);
+    }
+  }
+  return col;
+}
 fn rounded(p: vec2f, c: vec2f, half: vec2f, r: f32) -> f32 {
   let q = abs(p - c) - half + vec2f(r);
   return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - r;
@@ -126,6 +304,9 @@ fn rounded(p: vec2f, c: vec2f, half: vec2f, r: f32) -> f32 {
     col = mix(u.c0.rgb, u.c1.rgb, t) + grain(p);
   } else if (u.mode < 2.5) {
     col = textureSampleLevel(bgTex, samp, p / u.size * u.cover.xy + u.cover.zw, 0.0).rgb;
+  } else if (u.mode > 3.5) {
+    col = live(p, u.live.y);
+    if (u.live.x < 5.5 || u.live.x > 6.5) { col += grain(p); }
   } else {
     // a mesh: soft patches of colour over the base, round whatever the frame's proportion
     let q = p / u.size;
@@ -168,6 +349,8 @@ fn rounded(p: vec2f, c: vec2f, half: vec2f, r: f32) -> f32 {
     v += textureSampleBaseClampToEdge(vid, samp, hide(cr.xy + uv * cr.zw)).rgb;
   }
   v = v / f32(n);
+  // the colour filter (an identity matrix when there is none)
+  v = clamp(vec3f(dot(u.fm0.xyz, v) + u.fm0.w, dot(u.fm1.xyz, v) + u.fm1.w, dot(u.fm2.xyz, v) + u.fm2.w), vec3f(0.0), vec3f(1.0));
   col = mix(col, v, inside);
   return vec4f(col, 1.0);
 }
@@ -331,7 +514,7 @@ export class Renderer {
       primitive: { topology: "triangle-list" },
     });
     const sampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
-    const ubo = device.createBuffer({ size: 448, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const ubo = device.createBuffer({ size: 512, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const subo = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const inst = device.createBuffer({ size: 48 * 64, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
     const atlas = device.createTexture({ size: [ATLAS, ATLAS], format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
@@ -363,13 +546,48 @@ export class Renderer {
     }
   }
 
+  /** `bg` alone (no recording) at `bgT`, as a W × H picture: a swatch. */
+  async picture(bg: Bg, W: number, H: number, bgT: number): Promise<globalThis.Blob> {
+    const canvas = new OffscreenCanvas(W, H);
+    const ctx = canvas.getContext("webgpu") as GPUCanvasContext;
+    ctx.configure({ device: this.device, format: this.format, alphaMode: "opaque" });
+    const src = new OffscreenCanvas(2, 2);
+    src.getContext("2d")!.fillRect(0, 0, 2, 2);
+    const frame = new VideoFrame(src, { timestamp: 0 });
+    const keep = this.bg;
+    this.bg = bg;
+    try {
+      // the recording's frame off the picture (as the title cards do)
+      this.draw(ctx, frame, {
+        W,
+        H,
+        frame: { x: -10, y: -10, w: 1, h: 1, r: 0 },
+        shadow: 0,
+        crop: { x: 0, y: 0, w: 1, h: 1 },
+        cropBefore: { x: 0, y: 0, w: 1, h: 1 },
+        blurSteps: 1,
+        hinv: [1, 0, 10, 0, 1, 10, 0, 0, 1],
+        blurs: [],
+        bgT,
+        filter: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0],
+        sprites: [],
+        layer: null,
+      });
+    } finally {
+      this.bg = keep;
+      frame.close();
+    }
+    await this.device.queue.onSubmittedWorkDone();
+    return canvas.convertToBlob({ type: "image/png" });
+  }
+
   /** Draws `scene` with the frame `video` into `ctx`. */
   draw(ctx: GPUCanvasContext, video: HTMLVideoElement | VideoFrame, sc: Scene): void {
     const d = this.device;
     const bg = this.bg;
-    const u = new Float32Array(112);
-    u.set([sc.W, sc.H, bg.kind === "color" ? 0 : bg.kind === "gradient" ? 1 : bg.kind === "image" ? 2 : 3, sc.shadow], 0);
-    const c0 = bg.kind === "color" ? bg.c : bg.kind === "gradient" ? bg.a : bg.kind === "mesh" ? bg.base : [0, 0, 0];
+    const u = new Float32Array(128);
+    u.set([sc.W, sc.H, bg.kind === "color" ? 0 : bg.kind === "gradient" ? 1 : bg.kind === "image" ? 2 : bg.kind === "live" ? 4 : 3, sc.shadow], 0);
+    const c0 = bg.kind === "color" ? bg.c : bg.kind === "gradient" ? bg.a : bg.kind === "mesh" || bg.kind === "live" ? bg.base : [0, 0, 0];
     const c1 = bg.kind === "gradient" ? bg.b : c0;
     u.set([...c0, 1], 4);
     u.set([...c1, 1], 8);
@@ -395,6 +613,12 @@ export class Renderer {
         u.set([...b.c, 1], 44 + i * 4);
       });
     }
+    if (bg.kind === "live") {
+      for (let i = 0; i < 4; i++) u.set([...(bg.pal[i] ?? bg.base), 1], 44 + i * 4);
+      u.set([bg.style, sc.bgT, 0, 0], 108);
+    }
+    const fm = sc.filter.length === 12 ? sc.filter : [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+    u.set(fm, 112);
     d.queue.writeBuffer(this.ubo, 0, u);
     const ext = d.importExternalTexture({ source: video });
     const group = d.createBindGroup({

@@ -142,6 +142,9 @@ export function SettingsTab(props: { view: View; show: (v: View | null) => void;
         <Section>
           <Label>{t("about")}</Label>
           <p className="mt-0 mb-2 text-[12px] leading-[17px] text-ash">{t("aboutLine")}</p>
+          <AboutRow label={t("version")}>
+            <span className="font-mono text-[12px] text-paper">{view.version}</span>
+          </AboutRow>
           <AboutRow label={t("source")}>
             <LinkButton onClick={() => void call("open_path", { path: "https://github.com/timaTyannn/LuxCast" }).catch((x) => setError(String(x)))}>github.com/timaTyannn/LuxCast</LinkButton>
           </AboutRow>

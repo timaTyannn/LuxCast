@@ -13,7 +13,8 @@ const D = {
   tabSettings: ["НАСТРОЙКИ", "SETTINGS"],
   minimize: ["Свернуть", "Minimise"],
   hideToTray: ["Свернуть в трей", "Hide to the tray"],
-  quit: ["Выйти из LuxCast", "Quit LuxCast"],
+  version: ["Версия", "Version"],
+  fps120Line: ["Плавнее, но файл больше. Если монитор показывает меньше 120 Гц, запись пойдёт с его частотой. Видео в 120 кадров можно сохранить и из записи в 60: курсор и зум рисуются заново.", "Smoother, but a bigger file. If the monitor shows less than 120 Hz, the recording goes at its rate. A 120 fps video can be saved from a 60 fps recording too: the cursor and the zoom are drawn anew."],
   // a new recording
   newRec: ["НОВАЯ ЗАПИСЬ", "NEW RECORDING"],
   modeArea: ["Область", "Area"],
@@ -99,8 +100,6 @@ const D = {
   barSaving: ["Запись сохраняется", "Saving the recording"],
   // the footer
   footArea: ["ОБЛАСТЬ", "AREA"],
-  footHide: ["В ТРЕЙ", "TO THE TRAY"],
-  footBack: ["НАЗАД", "BACK"],
   // the settings
   setTitle: ["настройки", "settings"],
   setLead: ["Работает в трее. Запись начинается клавишей, из трея или кнопками на вкладке «Записи».", "Lives in the tray. A recording starts with the key, from the tray or with the buttons on «Recordings»."],
@@ -183,6 +182,10 @@ const D = {
   edCamera: ["Камера", "Camera"],
   edPresets: ["Вид", "Look"],
   edPauses: ["Паузы", "Pauses"],
+  edLive: ["Живые", "Live"],
+  edBgMotion: ["Движение", "Motion"],
+  edFilter: ["Фильтр", "Filter"],
+  edFilterAmount: ["Сила", "Strength"],
   edCursorHalo: ["Ореол под курсором", "A halo under the cursor"],
   edSpotlight: ["Прожектор", "Spotlight"],
   edClean: ["Убрать шум (микрофон, голос)", "Remove noise (microphone, voice)"],

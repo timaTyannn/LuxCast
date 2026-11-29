@@ -121,13 +121,14 @@ export function RecordTab(props: {
           <div className="flex h-[26px] items-center justify-between gap-3">
             <span className="text-[13px]">{t("fps")}</span>
             <div className="flex border border-l2">
-              {[30, 60].map((f, i) => (
+              {[30, 60, 120].map((f, i) => (
                 <button key={f} type="button" onClick={() => void change({ fps: f })} className={`h-[26px] w-11 font-mono text-[12px] ${i ? "border-l border-l2" : ""} ${s.fps === f ? "bg-paper text-ink0" : "text-ash hover:text-paper"}`}>
                   {f}
                 </button>
               ))}
             </div>
           </div>
+          {s.fps === 120 ? <p className="mt-1 mb-0 text-[11px] leading-[15px] text-ash">{t("fps120Line")}</p> : null}
           <div className="mt-1.5">
             <Check checked={s.countdown} label={t("countdown")} onChange={(v) => void change({ countdown: v })} />
           </div>

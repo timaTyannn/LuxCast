@@ -45,16 +45,19 @@ interface Track {
 }
 
 
-/** The H.264 profile and level for a size and rate (High; 4.2, 5.1 or 5.2). */
+/** The H.264 profile and level for a size and rate (High; 4.2 to 6.2). */
 export function avcCodec(w: number, h: number, fps: number): string[] {
   const mbps = Math.ceil(w / 16) * Math.ceil(h / 16) * fps;
   const levels: Array<[number, string]> = [
     [522_240, "64002a"],
     [983_040, "640033"],
     [2_073_600, "640034"],
+    [4_177_920, "64003c"],
+    [8_355_840, "64003d"],
+    [16_711_680, "64003e"],
   ];
   const fit = levels.filter(([max]) => mbps <= max).map(([, l]) => `avc1.${l}`);
-  return fit.length ? fit : ["avc1.640034"];
+  return fit.length ? fit : ["avc1.64003e"];
 }
 
 /**
@@ -301,7 +304,8 @@ export async function runExport(r: Renderer, ctx: Ctx, id: string, choice: Choic
     const blankCanvas = new OffscreenCanvas(16, 16);
     blankCanvas.getContext("2d")!.fillRect(0, 0, 16, 16);
     const blank = new VideoFrame(blankCanvas, { timestamp: 0 });
-    if (p.intro) for (let k = 0; k < introF; k++) await emit(blank, cardScene(W, H, p.intro, k / fps));
+    const motion = p.look.bgMotion;
+    if (p.intro) for (let k = 0; k < introF; k++) await emit(blank, cardScene(W, H, p.intro, k / fps, (k / fps) * motion));
     for (const [a, b] of kept) {
       if (n >= introF + videoF) break;
       // from the key frame before the piece to the frame after it
@@ -362,7 +366,7 @@ export async function runExport(r: Renderer, ctx: Ctx, id: string, choice: Choic
     }
     decoder.close();
     cam?.close();
-    if (p.outro) for (let k = 0; n < total; k++) await emit(blank, cardScene(W, H, p.outro, k / fps));
+    if (p.outro) for (let k = 0; n < total; k++) await emit(blank, cardScene(W, H, p.outro, k / fps, (n / fps) * motion));
     blank.close();
     if (encoder) {
       const t0 = performance.now();

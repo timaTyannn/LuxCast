@@ -65,6 +65,33 @@ export const MESHES: Array<{ id: string; ru: string; en: string; base: string; b
   { id: "graphite", ru: "Графит", en: "Graphite", base: "#121212", blobs: [[0.2, 0.2, 0.6, "#34343A"], [0.85, 0.2, 0.5, "#3B3A37"], [0.8, 0.9, 0.6, "#1F1F22"], [0.2, 0.9, 0.5, "#4A4743"]] },
 ];
 
+/**
+ * Live backgrounds: a pattern the shader draws (render.ts, LIVE) in a base and four colours, moving
+ * with the video. Written for LuxCast; the looks are the kind modern product pages use.
+ */
+export const LIVES: Array<{ id: string; ru: string; en: string; style: number; base: string; pal: [string, string, string, string] }> = [
+  { id: "aurora", ru: "Сияние", en: "Aurora", style: 0, base: "#04060F", pal: ["#2DD4BF", "#38BDF8", "#A78BFA", "#F472B6"] },
+  { id: "aurora-warm", ru: "Тёплое сияние", en: "Warm aurora", style: 0, base: "#0C0506", pal: ["#FB923C", "#F43F5E", "#FBBF24", "#C084FC"] },
+  { id: "silk", ru: "Шёлк", en: "Silk", style: 1, base: "#0E0718", pal: ["#7C3AED", "#F0ABFC", "#4F46E5", "#DB2777"] },
+  { id: "silk-gold", ru: "Золотой шёлк", en: "Golden silk", style: 1, base: "#100A02", pal: ["#B45309", "#FDE68A", "#92400E", "#F59E0B"] },
+  { id: "plasma", ru: "Плазма", en: "Plasma", style: 2, base: "#05050A", pal: ["#2563EB", "#7C3AED", "#DB2777", "#06B6D4"] },
+  { id: "deep", ru: "Глубина", en: "Deep sea", style: 2, base: "#020B12", pal: ["#0E7490", "#22D3EE", "#1E3A8A", "#14B8A6"] },
+  { id: "rays", ru: "Лучи", en: "Rays", style: 3, base: "#03060C", pal: ["#93C5FD", "#E0F2FE", "#60A5FA", "#C4B5FD"] },
+  { id: "grain", ru: "Зерно", en: "Grain", style: 4, base: "#1A0F2E", pal: ["#FB7185", "#F59E0B", "#8B5CF6", "#06B6D4"] },
+  { id: "grain-light", ru: "Светлое зерно", en: "Light grain", style: 4, base: "#F1ECFF", pal: ["#C4B5FD", "#FBCFE8", "#A5F3FC", "#FDE68A"] },
+  { id: "threads", ru: "Нити", en: "Threads", style: 5, base: "#06060A", pal: ["#22D3EE", "#A78BFA", "#F472B6", "#FBBF24"] },
+  { id: "dither", ru: "Растр", en: "Dither", style: 6, base: "#0B0B0B", pal: ["#EDE8E1", "#5A5752", "#EDE8E1", "#5A5752"] },
+  { id: "iris", ru: "Перламутр", en: "Iridescent", style: 7, base: "#EEEAF8", pal: ["#C4B5FD", "#F9A8D4", "#99F6E4", "#FDE68A"] },
+  { id: "grid", ru: "Сетка", en: "Grid", style: 8, base: "#05070B", pal: ["#60A5FA", "#8B5CF6", "#38BDF8", "#F472B6"] },
+  { id: "hills", ru: "Холмы", en: "Hills", style: 9, base: "#0B1026", pal: ["#F97316", "#DB2777", "#7C3AED", "#1E3A8A"] },
+];
+
+/** A live background as CSS, until its real picture is drawn. */
+export function liveCss(id: string): string {
+  const l = LIVES.find((x) => x.id === id) ?? LIVES[0];
+  return `linear-gradient(135deg, ${l.base} 10%, ${l.pal[0]} 45%, ${l.pal[1]} 75%, ${l.pal[2]})`;
+}
+
 /** A mesh as CSS (the swatch): radial gradients over the base. */
 export function meshCss(id: string): string {
   const m = MESHES.find((x) => x.id === id) ?? MESHES[0];
@@ -112,6 +139,10 @@ export async function open(id: string | null): Promise<Opened> {
 export async function background(bg: string): Promise<Bg> {
   const [kind, name] = bg.split(":");
   if (kind === "color") return { kind: "color", c: hex(COLORS.find((c) => c.id === name)?.c ?? "#0B0B0B") };
+  if (kind === "live") {
+    const l = LIVES.find((x) => x.id === name) ?? LIVES[0];
+    return { kind: "live", style: l.style, base: hex(l.base), pal: l.pal.map(hex) };
+  }
   if (kind === "mesh") {
     const m = MESHES.find((x) => x.id === name) ?? MESHES[0];
     return { kind: "mesh", base: hex(m.base), blobs: m.blobs.map(([x, y, r, c]) => ({ x, y, r, c: hex(c) })) };

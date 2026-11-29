@@ -35,13 +35,24 @@ pub fn clip(r: (i32, i32, i32, i32), m: &Monitor) -> Option<[i32; 4]> {
 }
 
 #[cfg(windows)]
-pub use imp::{monitor_under_cursor, window_rect, windows_on};
+pub use imp::{monitor_under_cursor, refresh_hz, window_rect, windows_on};
+
+/// The frame rate a recording gets: `asked`, but above 60 never more than the monitor shows
+/// (`refresh`, when known): 120 on a 60 Hz screen would only repeat frames.
+pub fn fps_for(asked: u32, refresh: Option<u32>) -> u32 {
+    match refresh {
+        Some(r) if asked > 60 && (2..asked).contains(&r) => r.max(60),
+        _ => asked,
+    }
+}
 
 #[cfg(windows)]
 mod imp {
     use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
     use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
-    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
+    use windows::Win32::Graphics::Gdi::{
+        DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromPoint, MonitorFromWindow,
+    };
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetCursorPos, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible};
     use windows::core::BOOL;
@@ -59,6 +70,25 @@ mod imp {
             let _ = GetDpiForMonitor(h, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
             let r = mi.rcMonitor;
             Some(Monitor { handle: h.0 as isize, left: r.left, top: r.top, w: r.right - r.left, h: r.bottom - r.top, scale: f64::from(dx) / 96.0 })
+        }
+    }
+
+    /// How many times a second a monitor (HMONITOR), or the one a window (HWND) is on, shows a picture.
+    pub fn refresh_hz(monitor: Option<isize>, hwnd: Option<isize>) -> Option<u32> {
+        // SAFETY: plain queries into locals; a gone monitor or window makes them fail.
+        unsafe {
+            let h = match (monitor, hwnd) {
+                (Some(m), _) => HMONITOR(m as *mut _),
+                (None, Some(w)) => MonitorFromWindow(HWND(w as *mut _), MONITOR_DEFAULTTONEAREST),
+                _ => return None,
+            };
+            let mut mi = MONITORINFOEXW::default();
+            mi.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+            GetMonitorInfoW(h, (&mut mi as *mut MONITORINFOEXW).cast()).ok().ok()?;
+            let mut dm = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+            EnumDisplaySettingsW(windows::core::PCWSTR(mi.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm).ok().ok()?;
+            // 0 and 1 mean «the hardware's default»: unknown
+            (dm.dmDisplayFrequency > 1).then_some(dm.dmDisplayFrequency)
         }
     }
 
@@ -126,6 +156,16 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rate_never_passes_the_screen_above_60() {
+        assert_eq!(fps_for(120, Some(60)), 60);
+        assert_eq!(fps_for(120, Some(144)), 120);
+        assert_eq!(fps_for(120, Some(100)), 100);
+        assert_eq!(fps_for(120, None), 120);
+        assert_eq!(fps_for(60, Some(59)), 60);
+        assert_eq!(fps_for(30, Some(60)), 30);
+    }
 
     #[test]
     fn windows_are_clipped_to_the_monitor() {

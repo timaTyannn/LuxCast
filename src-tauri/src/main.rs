@@ -564,8 +564,11 @@ fn library_reveal(id: String) -> Result<(), String> {
 
 // ---------------------------------------------------------------- commands: the editor
 
+/// A recording opened from the list. Async on purpose: a sync command runs inside the calling page's
+/// WebView2 message handler, and building the editor's WebView2 there never finishes (the page's
+/// later calls, its own close and minimise among them, then wait forever).
 #[tauri::command]
-fn editor_open(app: AppHandle, id: String) -> Result<(), String> {
+async fn editor_open(app: AppHandle, id: String) -> Result<(), String> {
     library::meta(&paths::recordings_dir(), &id)?;
     editor::open(&app, &id);
     Ok(())

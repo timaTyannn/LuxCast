@@ -96,6 +96,9 @@ describe("the pieces", () => {
     expect(avcCodec(1920, 1080, 60)[0]).toBe("avc1.64002a");
     expect(avcCodec(3840, 2160, 30)[0]).toBe("avc1.640033");
     expect(avcCodec(3840, 2160, 60)[0]).toBe("avc1.640034");
-    expect(avcCodec(7680, 4320, 60)).toEqual(["avc1.640034"]);
+    expect(avcCodec(1920, 1080, 120)[0]).toBe("avc1.640033");
+    expect(avcCodec(3840, 2160, 120)[0]).toBe("avc1.64003c");
+    expect(avcCodec(7680, 4320, 60)[0]).toBe("avc1.64003d");
+    expect(avcCodec(16384, 16384, 120)).toEqual(["avc1.64003e"]);
   });
 });

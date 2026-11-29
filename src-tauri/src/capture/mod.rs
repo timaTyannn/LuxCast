@@ -282,6 +282,7 @@ mod imp {
             if summary.frames == 0 {
                 return Err(crate::i18n::t("Запись пустая", "The recording is empty").into());
             }
+            let fps = if summary.fps > 0 { summary.fps } else { self.req.fps };
             let meta = Meta {
                 id: self.req.id.clone(),
                 name: self.req.name.clone(),
@@ -289,8 +290,8 @@ mod imp {
                 source: self.req.kind.clone(),
                 w: self.size.0,
                 h: self.size.1,
-                fps: self.req.fps,
-                duration_ms: duration_ms.max(summary.frames * 1000 / u64::from(self.req.fps.max(1))),
+                fps,
+                duration_ms: duration_ms.max(summary.frames * 1000 / u64::from(fps.max(1))),
                 system_audio: sound.0,
                 mic: sound.1,
                 camera: cam.is_some(),

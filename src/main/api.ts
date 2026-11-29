@@ -21,7 +21,7 @@ export interface Settings {
   stt_lang: "auto" | "ru" | "en";
   stt_base_url: string;
   stt_api_model: string;
-  fps: 30 | 60;
+  fps: 30 | 60 | 120;
   countdown: boolean;
   last_rect: [number, number, number, number] | null;
   out_dir: string;

@@ -3,7 +3,7 @@
  * sits, what the camera sees, the cursor and the click rings. The preview and the export both build
  * their frames here.
  */
-import { apply3, areaOf, bounce, camera, frameRect, idleFade, invert3, keyAt, NOTE_COLORS, noteAlpha, pathAt, rateAt, shapeAt, squareToQuad, tiltQuad, type CursorLog, type Meta, type Note, type Project } from "./model.ts";
+import { apply3, areaOf, bounce, camera, filterMatrix, frameRect, IDENTITY_MATRIX, idleFade, invert3, keyAt, NOTE_COLORS, noteAlpha, pathAt, rateAt, shapeAt, squareToQuad, tiltQuad, toVideo, type CursorLog, type Meta, type Note, type Project } from "./model.ts";
 import type { Scene, Sprite } from "./render.ts";
 
 /** A cursor shape's place in the atlas and its size and hot spot (recording px). */
@@ -38,7 +38,7 @@ function sizeOf(src: CanvasImageSource): [number, number] {
  * A title card at `local` seconds into it: the look's background, no recording, the title and the line
  * under it on a dark plate, fading in and out (0.4 s).
  */
-export function cardScene(W: number, H: number, card: { title: string; sub: string; dur: number }, local: number): Scene {
+export function cardScene(W: number, H: number, card: { title: string; sub: string; dur: number }, local: number, bgT = 0): Scene {
   const alpha = Math.max(0, Math.min(1, local / 0.4, (card.dur - local) / 0.4));
   const off = { x: -10, y: -10, w: 1, h: 1, r: 0 };
   return {
@@ -51,6 +51,8 @@ export function cardScene(W: number, H: number, card: { title: string; sub: stri
     blurSteps: 1,
     hinv: invert3(squareToQuad([[-10, -10], [-9, -10], [-9, -9], [-10, -9]])),
     blurs: [],
+    bgT,
+    filter: [...IDENTITY_MATRIX],
     sprites: [],
     layer: (g) => {
       const u = H / 1080;
@@ -414,6 +416,9 @@ export function sceneAt(t: number, W: number, H: number, c: Ctx, fps = 60): Scen
     crop: view,
     cropBefore: steps > 1 ? before : view,
     blurSteps: steps,
+    // the background moves with the video's own time (no jump at a cut), after the title card
+    bgT: ((p.intro?.dur ?? 0) + toVideo(t, p.cuts, meta.duration_ms / 1000, p.speeds)) * look.bgMotion,
+    filter: filterMatrix(look.filter, look.filterAmount),
     sprites,
   };
 }

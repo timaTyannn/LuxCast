@@ -64,6 +64,8 @@ pub struct Summary {
     pub dropped: u64,
     pub encoder: String,
     pub hardware: bool,
+    /// The rate it was recorded at (the asked one, or the monitor's when that is lower).
+    pub fps: u32,
 }
 
 /// H.264 (High, level 5.2) carries at most 4096 px a side and 36 864 macroblocks a frame; past that the
@@ -423,7 +425,14 @@ fn record(opts: &Options, clock: &RecClock, stop: &AtomicBool, report: &impl Fn(
     let (mut grab, iw, ih) = grabber(opts.source)?;
     let r = Region::of(opts.source, iw, ih);
     let (w, h) = (r.fw, r.fh);
-    let fps = opts.fps.clamp(1, 120);
+    let refresh = match opts.source {
+        Source::Monitor { monitor, .. } => crate::monitors::refresh_hz(Some(monitor), None),
+        Source::Window { hwnd } => crate::monitors::refresh_hz(None, Some(hwnd)),
+    };
+    let fps = crate::monitors::fps_for(opts.fps.clamp(1, 120), refresh);
+    if fps != opts.fps {
+        log::info!("video: {} fps asked, the monitor shows {} Hz: recording at {fps}", opts.fps, refresh.unwrap_or(0));
+    }
     let writer = Writer::video(&opts.out, w, h, fps, bitrate(w, h, fps))?;
     log::info!(
         "video: {w}×{h} ({}×{} at {},{}, scale 1/{}) {fps} fps, {}, encoder «{}»{}",
@@ -446,7 +455,7 @@ fn record(opts: &Options, clock: &RecClock, stop: &AtomicBool, report: &impl Fn(
     let mut have_frame = false;
     let mut started = false;
     let mut thumbed = false;
-    let mut summary = Summary { encoder: writer.encoder.clone(), hardware: writer.hardware, ..Default::default() };
+    let mut summary = Summary { encoder: writer.encoder.clone(), hardware: writer.hardware, fps, ..Default::default() };
     let mut first_deadline = Instant::now() + Duration::from_secs(4);
 
     while !stop.load(Ordering::SeqCst) {

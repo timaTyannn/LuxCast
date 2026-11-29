@@ -158,8 +158,13 @@ export interface Area {
 }
 
 export interface Look {
-  /** `color:<id>` | `gradient:<id>` | `mesh:<id>` | `image:<library name>` */
+  /** `color:<id>` | `gradient:<id>` | `mesh:<id>` | `live:<id>` | `image:<library name>` */
   bg: string;
+  /** How fast a live background moves: 0 (still) … 1. */
+  bgMotion: number;
+  /** The recording's colour filter (FILTERS) and how much of it: 0 … 1. */
+  filter: string;
+  filterAmount: number;
   /** Around the recording, a share of the frame's shorter side: 0 … 0.2. */
   padding: number;
   /** Corner radius, px at 1080 p. */
@@ -222,6 +227,9 @@ export interface Project {
 
 export const DEFAULT_LOOK: Look = {
   bg: "mesh:aurora",
+  bgMotion: 0.4,
+  filter: "none",
+  filterAmount: 1,
   padding: 0.08,
   radius: 16,
   shadow: 0.6,
@@ -248,7 +256,7 @@ export const DEFAULT_LOOK: Look = {
 };
 
 /** The look's keys the settings keep as «the last style» (simple values only). */
-export const STYLE_KEYS: Array<keyof Look> = ["bg", "padding", "radius", "shadow", "cursorSize", "cursorSmooth", "cursorShow", "cursorHide", "clickRing", "clickBounce", "zoomDepth", "aspect", "motionBlur", "camShow", "camCorner", "camSize", "camRound", "tilt", "subShow", "subSize", "subPos", "keysShow", "cursorHalo", "spotlight"];
+export const STYLE_KEYS: Array<keyof Look> = ["bg", "padding", "radius", "shadow", "cursorSize", "cursorSmooth", "cursorShow", "cursorHide", "clickRing", "clickBounce", "zoomDepth", "aspect", "motionBlur", "camShow", "camCorner", "camSize", "camRound", "tilt", "subShow", "subSize", "subPos", "keysShow", "cursorHalo", "spotlight", "bgMotion", "filter", "filterAmount"];
 
 const clamp = (v: number, a: number, b: number): number => Math.min(Math.max(v, a), b);
 const num = (v: unknown, d: number, a: number, b: number): number => (typeof v === "number" && Number.isFinite(v) ? clamp(v, a, b) : d);
@@ -258,10 +266,13 @@ const bool = (v: unknown, d: boolean): boolean => (typeof v === "boolean" ? v : 
 export function lookOf(raw: unknown): Look {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const d = DEFAULT_LOOK;
-  const bg = typeof r.bg === "string" && /^(color|gradient|image|mesh):[\w.-]{1,40}$/.test(r.bg) ? r.bg : d.bg;
+  const bg = typeof r.bg === "string" && /^(color|gradient|image|mesh|live):[\w.-]{1,40}$/.test(r.bg) ? r.bg : d.bg;
   const aspect = (["auto", "16:9", "9:16", "1:1", "4:3"] as Aspect[]).includes(r.aspect as Aspect) ? (r.aspect as Aspect) : d.aspect;
   return {
     bg,
+    bgMotion: num(r.bgMotion, d.bgMotion, 0, 1),
+    filter: typeof r.filter === "string" && FILTERS.some((f) => f.id === r.filter) ? r.filter : d.filter,
+    filterAmount: num(r.filterAmount, d.filterAmount, 0, 1),
     padding: num(r.padding, d.padding, 0, 0.2),
     radius: num(r.radius, d.radius, 0, 48),
     shadow: num(r.shadow, d.shadow, 0, 1),
@@ -286,6 +297,58 @@ export function lookOf(raw: unknown): Look {
     cursorHalo: bool(r.cursorHalo, d.cursorHalo),
     spotlight: num(r.spotlight, d.spotlight, 0, 1),
   };
+}
+
+/** A colour filter for the recording: saturation, contrast, a tint (× R, G, B) and a lift of the blacks. */
+export interface Filter {
+  id: string;
+  ru: string;
+  en: string;
+  sat: number;
+  con: number;
+  tint: [number, number, number];
+  lift: number;
+}
+
+export const FILTERS: Filter[] = [
+  { id: "none", ru: "Без фильтра", en: "None", sat: 1, con: 1, tint: [1, 1, 1], lift: 0 },
+  { id: "vivid", ru: "Сочный", en: "Vivid", sat: 1.35, con: 1.08, tint: [1, 1, 1], lift: 0 },
+  { id: "warm", ru: "Тёплый", en: "Warm", sat: 1.05, con: 1.02, tint: [1.07, 1.01, 0.88], lift: 0 },
+  { id: "cool", ru: "Холодный", en: "Cool", sat: 1, con: 1.02, tint: [0.9, 0.99, 1.1], lift: 0 },
+  { id: "film", ru: "Плёнка", en: "Film", sat: 0.85, con: 1.06, tint: [1.04, 1, 0.92], lift: 0.035 },
+  { id: "fade", ru: "Выцветший", en: "Faded", sat: 0.75, con: 0.84, tint: [1, 1, 1], lift: 0.06 },
+  { id: "mono", ru: "Ч/б", en: "Mono", sat: 0, con: 1.05, tint: [1, 1, 1], lift: 0 },
+  { id: "noir", ru: "Нуар", en: "Noir", sat: 0, con: 1.4, tint: [1, 1, 1], lift: -0.02 },
+  { id: "night", ru: "Ночь", en: "Night", sat: 0.8, con: 1.15, tint: [0.82, 0.92, 1.12], lift: -0.03 },
+];
+
+/** A 3 × 4 colour matrix, row by row (r, g, b, offset): out = M · rgb + offset. */
+export type ColorMatrix = number[];
+export const IDENTITY_MATRIX: ColorMatrix = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+
+/** `a` after `b`. */
+function after(a: ColorMatrix, b: ColorMatrix): ColorMatrix {
+  const out: number[] = [];
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 3; j++) out.push(a[i * 4] * b[j] + a[i * 4 + 1] * b[4 + j] + a[i * 4 + 2] * b[8 + j]);
+    out.push(a[i * 4] * b[3] + a[i * 4 + 1] * b[7] + a[i * 4 + 2] * b[11] + a[i * 4 + 3]);
+  }
+  return out;
+}
+
+/** A filter at `amount` (0 … 1) as a colour matrix. */
+export function filterMatrix(id: string, amount: number): ColorMatrix {
+  const f = FILTERS.find((x) => x.id === id);
+  if (!f || f.id === "none" || amount <= 0) return [...IDENTITY_MATRIX];
+  const [lr, lg, lb] = [0.2126, 0.7152, 0.0722];
+  const s = f.sat;
+  const sat: ColorMatrix = [lr * (1 - s) + s, lg * (1 - s), lb * (1 - s), 0, lr * (1 - s), lg * (1 - s) + s, lb * (1 - s), 0, lr * (1 - s), lg * (1 - s), lb * (1 - s) + s, 0];
+  const tint: ColorMatrix = [f.tint[0], 0, 0, 0, 0, f.tint[1], 0, 0, 0, 0, f.tint[2], 0];
+  const c = f.con;
+  const con: ColorMatrix = [c, 0, 0, (1 - c) * 0.5 + f.lift, 0, c, 0, (1 - c) * 0.5 + f.lift, 0, 0, c, (1 - c) * 0.5 + f.lift];
+  const full = after(con, after(tint, sat));
+  const a = Math.min(1, amount);
+  return full.map((v, i) => IDENTITY_MATRIX[i] + (v - IDENTITY_MATRIX[i]) * a);
 }
 
 const KEY_NAMES: Record<number, string> = {

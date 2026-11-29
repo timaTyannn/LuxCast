@@ -139,7 +139,7 @@ pub fn sanitize(mut s: Settings) -> Settings {
     if !matches!(s.mode.as_str(), "area" | "window" | "screen") {
         s.mode = "area".into();
     }
-    if !matches!(s.fps, 30 | 60) {
+    if !matches!(s.fps, 30 | 60 | 120) {
         s.fps = 60;
     }
     s.out_dir = s.out_dir.trim().to_owned();
