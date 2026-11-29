@@ -48,12 +48,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let menu = Menu::with_items(app, &[&record, &line1, &open, &settings, &line2, &quit])?;
     app.manage(TrayItems { items });
 
-    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("LuxCast")
-        .menu(&menu)
-        .show_menu_on_left_click(false)
-        .on_menu_event(on_menu_event)
-        .on_tray_icon_event(on_tray_icon_event);
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID).tooltip("LuxCast").menu(&menu).show_menu_on_left_click(false).on_menu_event(on_menu_event).on_tray_icon_event(on_tray_icon_event);
     match Image::from_bytes(TRAY_PNG) {
         Ok(icon) => builder = builder.icon(icon),
         Err(err) => {

@@ -43,7 +43,9 @@ pub fn convert(src: &[u8], plan: Plan, dst: &mut [u8], threads: usize) {
         let mut ys = luma.chunks_mut(w * 2 * per);
         let mut uvs = chroma.chunks_mut(w * per);
         for part in 0..threads {
-            let (Some(y_rows), Some(uv_rows)) = (ys.next(), uvs.next()) else { break };
+            let (Some(y_rows), Some(uv_rows)) = (ys.next(), uvs.next()) else {
+                break;
+            };
             let first = part * per;
             scope.spawn(move || rows(src, plan, first, y_rows, uv_rows));
         }

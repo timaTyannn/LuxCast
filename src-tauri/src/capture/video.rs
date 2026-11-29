@@ -1,7 +1,8 @@
 //! The picture: Windows Graphics Capture of a monitor or a window (the cursor left out, no yellow
-//! frame where Windows allows it), cut to the area, turned into NV12 and handed to Media Foundation's
-//! H.264 encoder at a fixed frame rate. A still screen repeats its last frame, so the file has every
-//! frame of every second (the editor steps by frames and the sound lines up by time).
+//! frame where Windows allows it), or DXGI Desktop Duplication for a monitor when Graphics Capture
+//! refuses (some Windows 10); cut to the area, turned into NV12 and handed to Media Foundation's H.264
+//! encoder at a fixed frame rate. A still screen repeats its last frame, so the file has every frame of
+//! every second (the editor steps by frames and the sound lines up by time).
 
 #![cfg(windows)]
 
@@ -15,10 +16,12 @@ use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::{HMODULE, HWND};
-use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0};
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
-use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, IDXGIDevice, IDXGIFactory1, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
+};
 use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
@@ -56,8 +59,6 @@ pub enum Event {
 
 #[derive(Debug, Default, Clone)]
 pub struct Summary {
-    pub w: u32,
-    pub h: u32,
     pub frames: u64,
     /// Frames that were late and dropped (the encoder could not keep up).
     pub dropped: u64,
@@ -120,8 +121,8 @@ fn item_of(source: Source) -> Result<GraphicsCaptureItem, String> {
 
 fn staging(device: &ID3D11Device, w: u32, h: u32) -> Result<ID3D11Texture2D, String> {
     let desc = D3D11_TEXTURE2D_DESC {
-        Width: w,
-        Height: h,
+        Width: w.max(2),
+        Height: h.max(2),
         MipLevels: 1,
         ArraySize: 1,
         Format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -135,6 +136,261 @@ fn staging(device: &ID3D11Device, w: u32, h: u32) -> Result<ID3D11Texture2D, Str
     // SAFETY: a plain texture description and an out pointer.
     unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex)) }.map_err(|e| format!("staging texture: {e}"))?;
     tex.ok_or_else(|| "no staging texture".into())
+}
+
+/// The part of the picture recorded (px inside the item) and how it becomes the frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Region {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    /// The frame (even) and the halving.
+    pub fw: u32,
+    pub fh: u32,
+    pub scale: u32,
+}
+
+impl Region {
+    pub fn of(source: Source, item_w: u32, item_h: u32) -> Region {
+        let (x, y, w, h) = match source {
+            Source::Monitor { crop: Some([x, y, w, h]), .. } => {
+                let x = x.min(item_w.saturating_sub(2));
+                let y = y.min(item_h.saturating_sub(2));
+                (x, y, w.min(item_w - x), h.min(item_h - y))
+            }
+            _ => (0, 0, item_w, item_h),
+        };
+        let (fw, fh, scale) = frame_size(w, h);
+        Region { x, y, w, h, fw, fh, scale }
+    }
+}
+
+/// Copies `r` of `src` (whose picture is `avail` big) through the staging texture into `frame` (NV12).
+fn read_into(context: &ID3D11DeviceContext, tex: &ID3D11Texture2D, src: &ID3D11Texture2D, avail: (u32, u32), r: Region, frame: &mut [u8], threads: usize) -> Result<(), String> {
+    let (bw, bh) = (avail.0.saturating_sub(r.x).min(r.w), avail.1.saturating_sub(r.y).min(r.h));
+    if bw < 2 || bh < 2 {
+        return Ok(());
+    }
+    // SAFETY: both textures are alive; the box lies inside both; the map is read within its pitch.
+    unsafe {
+        let b = D3D11_BOX { left: r.x, top: r.y, front: 0, right: r.x + bw, bottom: r.y + bh, back: 1 };
+        context.CopySubresourceRegion(tex, 0, 0, 0, 0, src, 0, Some(&b));
+        let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+        context.Map(tex, 0, D3D11_MAP_READ, 0, Some(&mut m)).map_err(|e| format!("map: {e}"))?;
+        let pitch = m.RowPitch as usize;
+        let data = std::slice::from_raw_parts(m.pData as *const u8, pitch * r.h as usize);
+        let plan = nv12::Plan { pitch, cw: bw as usize, ch: bh as usize, w: r.fw as usize, h: r.fh as usize, scale: r.scale as usize };
+        nv12::convert(data, plan, frame, threads);
+        context.Unmap(tex, 0);
+    }
+    Ok(())
+}
+
+/// Windows Graphics Capture: a monitor or a window.
+struct Wgc {
+    context: ID3D11DeviceContext,
+    rt: IDirect3DDevice,
+    tex: ID3D11Texture2D,
+    pool: Direct3D11CaptureFramePool,
+    session: GraphicsCaptureSession,
+    pool_size: SizeInt32,
+}
+
+impl Wgc {
+    fn open(source: Source) -> Result<(Wgc, u32, u32), String> {
+        if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
+            return Err("Windows Graphics Capture is not supported here (Windows 10 1903+)".into());
+        }
+        let (device, context, rt) = d3d()?;
+        let item = item_of(source)?;
+        let size = item.Size().map_err(|e| e.to_string())?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&rt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size).map_err(|e| format!("frame pool: {e}"))?;
+        let session = pool.CreateCaptureSession(&item).map_err(|e| format!("capture session: {e}"))?;
+        if let Err(err) = session.SetIsCursorCaptureEnabled(false) {
+            // Windows before 2004 draws the cursor into the frames
+            log::warn!("video: the cursor cannot be left out: {err}");
+        }
+        if let Err(err) = session.SetIsBorderRequired(false) {
+            log::info!("video: Windows keeps its capture frame: {err}");
+        }
+        if matches!(source, Source::Window { .. })
+            && let Err(err) = session.SetIncludeSecondaryWindows(true)
+        {
+            log::debug!("video: menus of the window not included (before 24H2): {err}");
+        }
+        let (iw, ih) = (size.Width.max(2) as u32, size.Height.max(2) as u32);
+        let r = Region::of(source, iw, ih);
+        let tex = staging(&device, r.w, r.h)?;
+        session.StartCapture().map_err(|e| format!("capture start: {e}"))?;
+        Ok((Wgc { context, rt, tex, pool, session, pool_size: size }, iw, ih))
+    }
+
+    /// The newest frame waiting, if any, into `frame`.
+    fn take(&mut self, r: Region, frame: &mut [u8], threads: usize) -> Result<bool, String> {
+        let mut newest = None;
+        while let Ok(f) = self.pool.TryGetNextFrame() {
+            if let Some(old) = newest.replace(f) {
+                let _ = old.Close();
+            }
+        }
+        let Some(f) = newest else { return Ok(false) };
+        let content = f.ContentSize().map_err(|e| e.to_string())?;
+        let surface = f.Surface().map_err(|e| e.to_string())?;
+        let access: IDirect3DDxgiInterfaceAccess = surface.cast().map_err(|e| e.to_string())?;
+        // SAFETY: the frame's texture lives until the frame is closed below.
+        let src: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(|e| e.to_string())?;
+        read_into(&self.context, &self.tex, &src, (content.Width.max(0) as u32, content.Height.max(0) as u32), r, frame, threads)?;
+        let _ = f.Close();
+        // a window changed its size: the pool follows (the frame keeps its first size, the rest black)
+        if (content.Width != self.pool_size.Width || content.Height != self.pool_size.Height) && content.Width > 0 && content.Height > 0 {
+            self.pool.Recreate(&self.rt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, content).map_err(|e| e.to_string())?;
+            self.pool_size = content;
+        }
+        Ok(true)
+    }
+
+    fn close(&mut self) {
+        let _ = self.session.Close();
+        let _ = self.pool.Close();
+    }
+}
+
+/// DXGI Desktop Duplication: a monitor, on the adapter that drives it.
+struct Dxgi {
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    output: IDXGIOutput1,
+    dup: Option<IDXGIOutputDuplication>,
+    tex: ID3D11Texture2D,
+}
+
+impl Dxgi {
+    /// The output showing the monitor `hmonitor`, its size.
+    fn open(hmonitor: isize, r: Option<Region>) -> Result<(Dxgi, u32, u32), String> {
+        // SAFETY: plain DXGI enumeration and device creation; everything kept is reference counted.
+        unsafe {
+            let factory: IDXGIFactory1 = CreateDXGIFactory1().map_err(|e| format!("DXGI: {e}"))?;
+            for a in 0..16 {
+                let Ok(adapter) = factory.EnumAdapters1(a) else {
+                    break;
+                };
+                for o in 0..16 {
+                    let Ok(output) = adapter.EnumOutputs(o) else {
+                        break;
+                    };
+                    let Ok(desc) = output.GetDesc() else { continue };
+                    if desc.Monitor.0 as isize != hmonitor {
+                        continue;
+                    }
+                    let mut device = None;
+                    let mut context = None;
+                    D3D11CreateDevice(
+                        &adapter,
+                        D3D_DRIVER_TYPE_UNKNOWN,
+                        HMODULE::default(),
+                        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                        Some(&[D3D_FEATURE_LEVEL_11_0]),
+                        D3D11_SDK_VERSION,
+                        Some(&mut device),
+                        None,
+                        Some(&mut context),
+                    )
+                    .map_err(|e| format!("Direct3D 11: {e}"))?;
+                    let device: ID3D11Device = device.ok_or("no Direct3D device")?;
+                    let context = context.ok_or("no Direct3D context")?;
+                    let output: IDXGIOutput1 = output.cast().map_err(|e| e.to_string())?;
+                    let dup = output.DuplicateOutput(&device).map_err(|e| format!("Desktop Duplication: {e}"))?;
+                    let rc = desc.DesktopCoordinates;
+                    let (w, h) = ((rc.right - rc.left).max(2) as u32, (rc.bottom - rc.top).max(2) as u32);
+                    let (tw, th) = r.map_or((w, h), |r| (r.w, r.h));
+                    let tex = staging(&device, tw, th)?;
+                    return Ok((Dxgi { device, context, output, dup: Some(dup), tex }, w, h));
+                }
+            }
+        }
+        Err("Desktop Duplication: no output for the monitor".into())
+    }
+
+    fn take(&mut self, r: Region, iw: u32, ih: u32, frame: &mut [u8], threads: usize) -> Result<bool, String> {
+        if self.dup.is_none() {
+            // lost (a mode change, the secure desktop): duplicate again
+            // SAFETY: a plain call on live objects.
+            self.dup = unsafe { self.output.DuplicateOutput(&self.device) }.ok();
+        }
+        let Some(dup) = self.dup.clone() else {
+            return Ok(false);
+        };
+        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+        let mut res: Option<IDXGIResource> = None;
+        // SAFETY: out pointers to locals; the frame is released below on every path.
+        match unsafe { dup.AcquireNextFrame(0, &mut info, &mut res) } {
+            Ok(()) => {}
+            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(false),
+            Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => {
+                self.dup = None;
+                return Ok(false);
+            }
+            Err(e) => return Err(format!("Desktop Duplication: {e}")),
+        }
+        let result = (|| -> Result<bool, String> {
+            // only the pointer moved: the picture is the same
+            if info.LastPresentTime == 0 {
+                return Ok(false);
+            }
+            let src: ID3D11Texture2D = res.as_ref().ok_or("no frame")?.cast().map_err(|e| e.to_string())?;
+            read_into(&self.context, &self.tex, &src, (iw, ih), r, frame, threads)?;
+            Ok(true)
+        })();
+        // SAFETY: the frame acquired above.
+        let _ = unsafe { dup.ReleaseFrame() };
+        result
+    }
+}
+
+/// Where the frames come from.
+enum Grabber {
+    Wgc(Wgc),
+    Dxgi(Dxgi),
+}
+
+impl Grabber {
+    fn take(&mut self, r: Region, iw: u32, ih: u32, frame: &mut [u8], threads: usize) -> Result<bool, String> {
+        match self {
+            Grabber::Wgc(g) => g.take(r, frame, threads),
+            Grabber::Dxgi(g) => g.take(r, iw, ih, frame, threads),
+        }
+    }
+
+    fn close(&mut self) {
+        if let Grabber::Wgc(g) = self {
+            g.close();
+        }
+    }
+}
+
+/// The grabber for `source`: Graphics Capture, or Desktop Duplication for a monitor it refuses
+/// (`LUXCAST_CAPTURE=dxgi` asks for Desktop Duplication directly, for the developers' checks).
+fn grabber(source: Source) -> Result<(Grabber, u32, u32), String> {
+    let monitor = match source {
+        Source::Monitor { monitor, .. } => Some(monitor),
+        Source::Window { .. } => None,
+    };
+    let dxgi_first = monitor.is_some() && std::env::var("LUXCAST_CAPTURE").is_ok_and(|v| v == "dxgi");
+    if !dxgi_first {
+        match Wgc::open(source) {
+            Ok((g, w, h)) => return Ok((Grabber::Wgc(g), w, h)),
+            Err(err) if monitor.is_some() => {
+                log::warn!("video: Graphics Capture refused ({err}), trying Desktop Duplication")
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    let monitor = monitor.ok_or("a window needs Graphics Capture")?;
+    let (g, w, h) = Dxgi::open(monitor, None)?;
+    let r = Region::of(source, w, h);
+    let (g, _, _) = (Dxgi { tex: staging(&g.device, r.w, r.h)?, ..g }, w, h);
+    Ok((Grabber::Dxgi(g), w, h))
 }
 
 /// Records until `stop`, following `clock` (it starts it on the first frame, and stands still while
@@ -153,43 +409,23 @@ pub fn run(opts: Options, clock: Arc<RecClock>, stop: Arc<AtomicBool>, report: i
 fn record(opts: &Options, clock: &RecClock, stop: &AtomicBool, report: &impl Fn(Event)) -> Result<Summary, String> {
     // SAFETY: this thread joins the multithreaded apartment for WinRT and MF.
     let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
-    if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
-        return Err("Windows Graphics Capture is not supported here (Windows 10 1903+)".into());
-    }
-    let (device, context, rt) = d3d()?;
-    let item = item_of(opts.source)?;
-    let size = item.Size().map_err(|e| e.to_string())?;
-    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&rt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size).map_err(|e| format!("frame pool: {e}"))?;
-    let session = pool.CreateCaptureSession(&item).map_err(|e| format!("capture session: {e}"))?;
-    if let Err(err) = session.SetIsCursorCaptureEnabled(false) {
-        // Windows before 2004 draws the cursor into the frames
-        log::warn!("video: the cursor cannot be left out: {err}");
-    }
-    if let Err(err) = session.SetIsBorderRequired(false) {
-        log::info!("video: Windows keeps its capture frame: {err}");
-    }
-    if matches!(opts.source, Source::Window { .. })
-        && let Err(err) = session.SetIncludeSecondaryWindows(true)
-    {
-        log::debug!("video: menus of the window not included (before 24H2): {err}");
-    }
-    // the part of the item that is recorded
-    let (cx, cy, cw, ch) = match opts.source {
-        Source::Monitor { crop: Some([x, y, w, h]), .. } => {
-            let x = x.min(size.Width as u32 - 2);
-            let y = y.min(size.Height as u32 - 2);
-            (x, y, w.min(size.Width as u32 - x), h.min(size.Height as u32 - y))
-        }
-        _ => (0, 0, size.Width as u32, size.Height as u32),
-    };
-    let (w, h, scale) = frame_size(cw, ch);
+    let (mut grab, iw, ih) = grabber(opts.source)?;
+    let r = Region::of(opts.source, iw, ih);
+    let (w, h) = (r.fw, r.fh);
     let fps = opts.fps.clamp(1, 120);
     let writer = Writer::video(&opts.out, w, h, fps, bitrate(w, h, fps))?;
-    log::info!("video: {}×{} ({cw}×{ch} at {cx},{cy}, scale 1/{scale}) {fps} fps, encoder «{}»{}", w, h, writer.encoder, if writer.hardware { " (hardware)" } else { "" });
-    let tex = staging(&device, cw, ch)?;
-    session.StartCapture().map_err(|e| format!("capture start: {e}"))?;
+    log::info!(
+        "video: {w}×{h} ({}×{} at {},{}, scale 1/{}) {fps} fps, {}, encoder «{}»{}",
+        r.w,
+        r.h,
+        r.x,
+        r.y,
+        r.scale,
+        if matches!(grab, Grabber::Wgc(_)) { "Graphics Capture" } else { "Desktop Duplication" },
+        writer.encoder,
+        if writer.hardware { " (hardware)" } else { "" }
+    );
 
-    let mut pool_size = size;
     let mut frame_buf = vec![16u8; nv12::size(w as usize, h as usize)];
     frame_buf[(w * h) as usize..].fill(128);
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 8);
@@ -199,61 +435,34 @@ fn record(opts: &Options, clock: &RecClock, stop: &AtomicBool, report: &impl Fn(
     let mut have_frame = false;
     let mut started = false;
     let mut thumbed = false;
-    let mut summary = Summary { w, h, encoder: writer.encoder.clone(), hardware: writer.hardware, ..Default::default() };
-    let first_deadline = Instant::now() + Duration::from_secs(4);
-
-    // takes the newest frame waiting, if any, into `frame_buf`
-    let take = |pool_size: &mut SizeInt32, frame_buf: &mut Vec<u8>| -> Result<bool, String> {
-        let mut newest = None;
-        while let Ok(f) = pool.TryGetNextFrame() {
-            if let Some(old) = newest.replace(f) {
-                let _ = old.Close();
-            }
-        }
-        let Some(frame) = newest else { return Ok(false) };
-        let content = frame.ContentSize().map_err(|e| e.to_string())?;
-        let surface = frame.Surface().map_err(|e| e.to_string())?;
-        let access: IDirect3DDxgiInterfaceAccess = surface.cast().map_err(|e| e.to_string())?;
-        // SAFETY: the frame's texture lives until the frame is closed below; the staging texture is
-        // ours; the copy box lies inside both.
-        unsafe {
-            let src: ID3D11Texture2D = access.GetInterface().map_err(|e| e.to_string())?;
-            let (avail_w, avail_h) = ((content.Width as u32).saturating_sub(cx), (content.Height as u32).saturating_sub(cy));
-            let (bw, bh) = (avail_w.min(cw), avail_h.min(ch));
-            if bw >= 2 && bh >= 2 {
-                let b = D3D11_BOX { left: cx, top: cy, front: 0, right: cx + bw, bottom: cy + bh, back: 1 };
-                context.CopySubresourceRegion(&tex, 0, 0, 0, 0, &src, 0, Some(&b));
-                let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-                context.Map(&tex, 0, D3D11_MAP_READ, 0, Some(&mut m)).map_err(|e| format!("map: {e}"))?;
-                let pitch = m.RowPitch as usize;
-                let data = std::slice::from_raw_parts(m.pData as *const u8, pitch * ch as usize);
-                let plan = nv12::Plan { pitch, cw: bw as usize, ch: bh as usize, w: w as usize, h: h as usize, scale: scale as usize };
-                nv12::convert(data, plan, frame_buf, threads);
-                context.Unmap(&tex, 0);
-            }
-        }
-        let _ = frame.Close();
-        // a window changed its size: the pool follows (the frame keeps its first size, the rest black)
-        if content.Width != pool_size.Width || content.Height != pool_size.Height {
-            if content.Width > 0 && content.Height > 0 {
-                pool.Recreate(&rt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, content).map_err(|e| e.to_string())?;
-                *pool_size = content;
-            }
-        }
-        Ok(true)
-    };
+    let mut summary = Summary { encoder: writer.encoder.clone(), hardware: writer.hardware, ..Default::default() };
+    let mut first_deadline = Instant::now() + Duration::from_secs(4);
 
     while !stop.load(Ordering::SeqCst) {
         if !started {
             // the first frame starts the recording's clock
-            if take(&mut pool_size, &mut frame_buf)? {
+            if grab.take(r, iw, ih, &mut frame_buf, threads)? {
                 clock.start(qpc());
                 started = true;
                 have_frame = true;
-                report(Event::Started { w, h, scale, encoder: writer.encoder.clone(), hardware: writer.hardware });
+                report(Event::Started { w, h, scale: r.scale, encoder: writer.encoder.clone(), hardware: writer.hardware });
             } else if Instant::now() > first_deadline {
-                let _ = session.Close();
-                return Err("no picture from Windows Graphics Capture in 4 s".into());
+                // Graphics Capture gave nothing for a monitor: Desktop Duplication instead
+                if matches!(grab, Grabber::Wgc(_))
+                    && let Source::Monitor { monitor, .. } = opts.source
+                {
+                    log::warn!("video: no frame from Graphics Capture in 4 s, trying Desktop Duplication");
+                    grab.close();
+                    let (g, w2, h2) = Dxgi::open(monitor, Some(r))?;
+                    if (w2, h2) != (iw, ih) {
+                        return Err("the monitor changed its size".into());
+                    }
+                    grab = Grabber::Dxgi(g);
+                    first_deadline = Instant::now() + Duration::from_secs(4);
+                    continue;
+                }
+                grab.close();
+                return Err("no picture from Windows in 4 s".into());
             } else {
                 std::thread::sleep(Duration::from_millis(2));
                 continue;
@@ -261,7 +470,7 @@ fn record(opts: &Options, clock: &RecClock, stop: &AtomicBool, report: &impl Fn(
         }
         if clock.is_paused() {
             // keep the newest picture for the moment it goes on
-            let _ = take(&mut pool_size, &mut frame_buf);
+            let _ = grab.take(r, iw, ih, &mut frame_buf, threads);
             std::thread::sleep(Duration::from_millis(8));
             continue;
         }
@@ -278,7 +487,7 @@ fn record(opts: &Options, clock: &RecClock, stop: &AtomicBool, report: &impl Fn(
             summary.dropped += (behind - next) as u64;
             next = behind;
         }
-        if take(&mut pool_size, &mut frame_buf)? {
+        if grab.take(r, iw, ih, &mut frame_buf, threads)? {
             have_frame = true;
         }
         if !thumbed && now >= 1_000_000 {
@@ -291,8 +500,7 @@ fn record(opts: &Options, clock: &RecClock, stop: &AtomicBool, report: &impl Fn(
         }
         next += 1;
     }
-    let _ = session.Close();
-    let _ = pool.Close();
+    grab.close();
     if !thumbed && have_frame {
         // shorter than a second: the thumbnail from the last frame
         thumbnail(&frame_buf, w, h, &opts.thumb);
@@ -311,6 +519,12 @@ fn thumbnail(nv12: &[u8], w: u32, h: u32, path: &std::path::Path) {
     if let Err(err) = super::write_png(path, &rgba, tw as u32, th as u32) {
         log::debug!("video: thumbnail: {err}");
     }
+}
+
+/// A WinRT Direct3D device for tests that build a capture session without recording.
+#[cfg(test)]
+pub fn test_device() -> IDirect3DDevice {
+    d3d().expect("Direct3D").2
 }
 
 #[cfg(test)]
@@ -333,10 +547,13 @@ mod tests {
         assert_eq!(bitrate(3840, 2160, 60), 74_649_600);
         assert_eq!(bitrate(7680, 4320, 120), 80_000_000);
     }
-}
 
-/// A WinRT Direct3D device for tests that build a capture session without recording.
-#[cfg(test)]
-pub fn test_device() -> IDirect3DDevice {
-    d3d().expect("Direct3D").2
+    #[test]
+    fn regions_stay_inside() {
+        let m = Source::Monitor { monitor: 0, crop: Some([1900, 1070, 640, 360]) };
+        let r = Region::of(m, 1920, 1080);
+        assert_eq!((r.x, r.y, r.w, r.h), (1900, 1070, 20, 10));
+        let whole = Region::of(Source::Window { hwnd: 0 }, 1001, 701);
+        assert_eq!((whole.w, whole.h, whole.fw, whole.fh, whole.scale), (1001, 701, 1000, 700, 1));
+    }
 }

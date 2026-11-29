@@ -94,7 +94,9 @@ pub fn unmatte(on_black: &[u8], on_white: &[u8]) -> Vec<u8> {
         }
         let alpha = 255 - diff.clamp(0, 255);
         let a = alpha.clamp(0, 255);
-        let un = |c: i32| if a == 0 { 0 } else { (c * 255 / a).clamp(0, 255) as u8 };
+        let un = |c: i32| {
+            if a == 0 { 0 } else { (c * 255 / a).clamp(0, 255) as u8 }
+        };
         // BGRA in, RGBA out
         out[i] = un(br);
         out[i + 1] = un(bg);
@@ -206,7 +208,15 @@ mod imp {
                 let screen = GetDC(None);
                 let dc = CreateCompatibleDC(Some(screen));
                 let bmi = BITMAPINFO {
-                    bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w as i32, biHeight: -(hh as i32), biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: w as i32,
+                        biHeight: -(hh as i32),
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 };
                 let mut bits = std::ptr::null_mut();
@@ -371,7 +381,6 @@ mod imp {
             let _ = unsafe { PostThreadMessageW(id, WM_NULL, WPARAM(0), LPARAM(0)) };
         }
     }
-
 }
 
 #[cfg(windows)]

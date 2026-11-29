@@ -218,7 +218,9 @@ impl Writer {
 
 /// The video encoder the sink writer loaded for `stream`: its name and whether it is the video card's.
 fn encoder_of(sink: &IMFSinkWriter, stream: u32) -> (String, bool) {
-    let Ok(ex) = sink.cast::<IMFSinkWriterEx>() else { return (String::new(), false) };
+    let Ok(ex) = sink.cast::<IMFSinkWriterEx>() else {
+        return (String::new(), false);
+    };
     for i in 0..8 {
         let mut cat = GUID::zeroed();
         let mut t: Option<IMFTransform> = None;
@@ -232,7 +234,9 @@ fn encoder_of(sink: &IMFSinkWriter, stream: u32) -> (String, bool) {
         let Some(t) = t else { continue };
         // SAFETY: attribute reads on a live transform; the string is freed after copying.
         unsafe {
-            let Ok(a) = t.GetAttributes() else { return ("H.264".into(), false) };
+            let Ok(a) = t.GetAttributes() else {
+                return ("H.264".into(), false);
+            };
             let hardware = a.GetStringLength(&MFT_ENUM_HARDWARE_URL_Attribute).is_ok();
             let mut name = String::from("H.264");
             let mut p = windows::core::PWSTR::null();

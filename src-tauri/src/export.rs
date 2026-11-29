@@ -3,6 +3,7 @@
 //! - MP4: the encoded H.264 goes into an MP4 as it is, and the sound is mixed from the recording's
 //!   WAVs (the kept pieces, each track's volume) and encoded to AAC (Media Foundation);
 //! - GIF: the drawn frames come as RGBA, get a palette each and go into the GIF on a thread.
+//!
 //! The file lands in the export folder under the project's name («name (2).mp4» when it is taken).
 
 use std::collections::HashMap;
@@ -255,7 +256,12 @@ pub fn finish(job: &str) -> Result<Done, String> {
             // the rest of the sound
             write_sound(&w, pcm, pcm_at, pcm.len())?;
             log::info!("export: {} frames, {} ms of sound", frames, pcm.len() / 2 * 1000 / crate::capture::audio::RATE as usize);
-            w.finish()
+            w.finish().map(|()| {
+                // the index in front: the video starts playing before it is all loaded
+                if let Err(err) = crate::faststart::run(&j.out) {
+                    log::warn!("export: the index stays at the end: {err}");
+                }
+            })
         }
         #[cfg(not(windows))]
         Kind::Mp4 { .. } => Err("Windows only".into()),
@@ -295,7 +301,9 @@ pub fn cancel(job: &str) {
 
 /// A WAV's 16-bit samples (LuxCast's own: 48 kHz stereo), empty when it is not there.
 pub fn read_wav(path: &Path) -> Vec<i16> {
-    let Ok(b) = std::fs::read(path) else { return Vec::new() };
+    let Ok(b) = std::fs::read(path) else {
+        return Vec::new();
+    };
     // find the «data» chunk (ours is at 36, but read it as any WAV)
     let mut at = 12;
     while at + 8 <= b.len() {
@@ -303,7 +311,8 @@ pub fn read_wav(path: &Path) -> Vec<i16> {
         let size = u32::from_le_bytes(b[at + 4..at + 8].try_into().unwrap_or_default()) as usize;
         if id == b"data" {
             let end = (at + 8 + size).min(b.len());
-            return b[at + 8..end].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+            let (pairs, _) = b[at + 8..end].as_chunks::<2>();
+            return pairs.iter().map(|c| i16::from_le_bytes(*c)).collect();
         }
         at += 8 + size + (size & 1);
     }

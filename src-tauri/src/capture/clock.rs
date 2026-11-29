@@ -45,6 +45,7 @@ pub fn qpc_to_us(ticks: i64) -> i64 {
 }
 
 /// µs → QPC ticks.
+#[cfg(test)]
 pub fn us_to_qpc(us: i64) -> i64 {
     let f = qpc_freq();
     (us / 1_000_000) * f + (us % 1_000_000) * f / 1_000_000

@@ -49,7 +49,9 @@ impl Hotkeys {
 
     /// Registers every key of `s` (ours are let go first).
     pub fn apply<R: Runtime>(&self, app: &AppHandle<R>, s: &Settings) {
-        let Ok(mut registered) = self.registered.lock() else { return };
+        let Ok(mut registered) = self.registered.lock() else {
+            return;
+        };
         for (_, shortcut) in registered.drain() {
             if let Err(err) = app.global_shortcut().unregister(shortcut) {
                 log::debug!("cannot unregister a key: {err}");

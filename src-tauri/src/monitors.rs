@@ -35,7 +35,7 @@ pub fn clip(r: (i32, i32, i32, i32), m: &Monitor) -> Option<[i32; 4]> {
 }
 
 #[cfg(windows)]
-pub use imp::{monitor_at, monitor_under_cursor, window_rect, windows_on};
+pub use imp::{monitor_under_cursor, window_rect, windows_on};
 
 #[cfg(windows)]
 mod imp {
@@ -114,10 +114,7 @@ mod imp {
         let mut acc = Acc { me: std::process::id(), out: Vec::new() };
         // SAFETY: the callback only touches `acc` through lp during this call.
         let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut acc as *mut Acc as isize)) };
-        acc.out
-            .into_iter()
-            .filter_map(|(hwnd, r, title)| clip((r.left, r.top, r.right, r.bottom), m).map(|[x, y, w, h]| Win { hwnd, x, y, w, h, title }))
-            .collect()
+        acc.out.into_iter().filter_map(|(hwnd, r, title)| clip((r.left, r.top, r.right, r.bottom), m).map(|[x, y, w, h]| Win { hwnd, x, y, w, h, title })).collect()
     }
 
     #[allow(dead_code)]

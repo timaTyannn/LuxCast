@@ -69,13 +69,13 @@ mod imp {
     use std::sync::{Mutex, OnceLock};
 
     use tauri::{AppHandle, Manager};
-    use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT};
+    use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
     use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
     use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
     use windows::Win32::UI::WindowsAndMessaging::{
-        DispatchMessageW, EVENT_SYSTEM_FOREGROUND, EnumChildWindows, EnumWindows, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongPtrW,
-        GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, MSG, TranslateMessage, WINEVENT_OUTOFCONTEXT, WS_EX_TOOLWINDOW, WindowFromPoint,
+        DispatchMessageW, EVENT_SYSTEM_FOREGROUND, EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW,
+        GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, MSG, TranslateMessage, WINEVENT_OUTOFCONTEXT, WS_EX_TOOLWINDOW,
     };
     use windows::core::{BOOL, PWSTR};
 
@@ -140,13 +140,6 @@ mod imp {
         }
     }
 
-    /// The program whose window is under a screen point.
-    pub fn exe_at(x: i32, y: i32) -> Option<String> {
-        // SAFETY: plain window queries.
-        let root = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
-        if root.is_invalid() { None } else { exe_of(root) }
-    }
-
     /// The programs with a window on the desktop now, by exe, without LuxCast; sorted.
     pub fn running() -> Vec<Running> {
         unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -156,12 +149,7 @@ mod imp {
                 let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
                 let mut cloaked = 0u32;
                 let _ = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4);
-                if IsWindowVisible(hwnd).as_bool()
-                    && GetWindow(hwnd, GW_OWNER).map_or(true, |o| o.is_invalid())
-                    && ex & WS_EX_TOOLWINDOW.0 == 0
-                    && cloaked == 0
-                    && GetWindowTextLengthW(hwnd) > 0
-                {
+                if IsWindowVisible(hwnd).as_bool() && GetWindow(hwnd, GW_OWNER).map_or(true, |o| o.is_invalid()) && ex & WS_EX_TOOLWINDOW.0 == 0 && cloaked == 0 && GetWindowTextLengthW(hwnd) > 0 {
                     list.push(hwnd);
                 }
             }
@@ -242,11 +230,6 @@ pub use imp::recheck;
 
 #[cfg(not(windows))]
 pub fn recheck() {}
-
-#[cfg(not(windows))]
-pub fn exe_at(_x: i32, _y: i32) -> Option<String> {
-    None
-}
 
 #[cfg(not(windows))]
 pub fn running() -> Vec<Running> {

@@ -8,8 +8,12 @@ pub const KEEP: usize = 8;
 
 /// A library name: «bg-<digits>.png|jpg|webp».
 pub fn name_ok(n: &str) -> bool {
-    let Some(rest) = n.strip_prefix("bg-") else { return false };
-    let Some((num, ext)) = rest.split_once('.') else { return false };
+    let Some(rest) = n.strip_prefix("bg-") else {
+        return false;
+    };
+    let Some((num, ext)) = rest.split_once('.') else {
+        return false;
+    };
     !num.is_empty() && num.len() <= 20 && num.chars().all(|c| c.is_ascii_digit()) && matches!(ext, "png" | "jpg" | "webp")
 }
 
@@ -36,7 +40,9 @@ pub fn add(dir: &Path, picked: &Path) -> Result<String, String> {
         "png" => "png",
         "jpg" | "jpeg" => "jpg",
         "webp" => "webp",
-        _ => return Err(crate::i18n::t("Нужна картинка PNG, JPG или WEBP", "A PNG, JPG or WEBP picture is needed").into()),
+        _ => {
+            return Err(crate::i18n::t("Нужна картинка PNG, JPG или WEBP", "A PNG, JPG or WEBP picture is needed").into());
+        }
     };
     let size = std::fs::metadata(picked).map(|m| m.len()).map_err(|_| crate::i18n::t("Картинки нет", "The picture is gone").to_owned())?;
     if size > 40 * 1024 * 1024 {

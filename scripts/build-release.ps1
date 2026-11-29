@@ -4,7 +4,6 @@
 # Rust keeps source paths in a binary (panic messages, debug info). The paths of this machine (the user
 # folder, the Cargo and rustup homes, the project folder) are rewritten to neutral names here, and the
 # finished exe is searched for the user folder's path: the build fails if it is still there.
-# PDFium is fetched first if it is not here yet (scripts\fetch-pdfium.ps1, pinned version and SHA-256).
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1 [-Installer]
 #
@@ -15,9 +14,6 @@ param([switch]$Installer)
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
-
-& powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "fetch-pdfium.ps1")
-if ($LASTEXITCODE -ne 0) { throw "PDFium was not fetched" }
 
 $userDir = [Environment]::GetFolderPath("UserProfile")
 $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $userDir ".cargo" }

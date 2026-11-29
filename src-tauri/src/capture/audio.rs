@@ -174,10 +174,12 @@ mod imp {
             }
         };
         // on a thread of its own: COM's apartment stays out of the caller's way
-        std::thread::spawn(move || run().unwrap_or_else(|err| {
-            log::warn!("audio: cannot list the microphones: {err}");
-            Vec::new()
-        }))
+        std::thread::spawn(move || {
+            run().unwrap_or_else(|err| {
+                log::warn!("audio: cannot list the microphones: {err}");
+                Vec::new()
+            })
+        })
         .join()
         .unwrap_or_default()
     }
@@ -198,7 +200,7 @@ mod imp {
             }
             .map_err(|e| format!("no device: {e}"))?;
             let client: IAudioClient = device.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
-            let block = u16::from(CHANNELS) * 4;
+            let block = CHANNELS * 4;
             let format = WAVEFORMATEX {
                 wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
                 nChannels: CHANNELS,

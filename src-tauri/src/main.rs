@@ -15,6 +15,7 @@ mod capture;
 mod demux;
 mod editor;
 mod export;
+mod faststart;
 mod hotkeys;
 mod i18n;
 mod library;
@@ -410,7 +411,9 @@ async fn apps_pick(app: AppHandle, window: WebviewWindow) -> Result<Option<View>
         let owner = owner_hwnd(&window);
         let filter = vec![(i18n::t("Программы", "Programs").to_owned(), "*.exe".to_owned())];
         let picked = on_main(&app, move || win::pick_files(owner.map(|h| windows::Win32::Foundation::HWND(h as *mut _)), None, &filter, false)).await??;
-        let Some(exe) = picked.into_iter().next() else { return Ok(None) };
+        let Some(exe) = picked.into_iter().next() else {
+            return Ok(None);
+        };
         let mut list = app.state::<Store>().get().apps;
         list.push(apps::exe_name(&exe));
         let a = app.clone();
@@ -565,7 +568,9 @@ async fn bg_add(app: AppHandle, window: WebviewWindow) -> Result<Option<String>,
         let filter = vec![(i18n::t("Картинки", "Pictures").to_owned(), "*.png;*.jpg;*.jpeg;*.webp".to_owned())];
         let start = win::Known::Pictures.path();
         let picked = on_main(&app, move || win::pick_files(owner.map(|h| windows::Win32::Foundation::HWND(h as *mut _)), start.as_deref(), &filter, false)).await??;
-        let Some(file) = picked.into_iter().next() else { return Ok(None) };
+        let Some(file) = picked.into_iter().next() else {
+            return Ok(None);
+        };
         backgrounds::add(&paths::backgrounds_dir(), Path::new(&file)).map(Some)
     }
     #[cfg(not(windows))]
@@ -628,7 +633,9 @@ fn header<'a>(request: &'a tauri::ipc::Request<'_>, name: &str) -> Option<&'a st
 /// Async: a sync command would run on the window's main thread and wait for it.
 #[tauri::command]
 async fn export_chunk(request: tauri::ipc::Request<'_>) -> Result<(), String> {
-    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("raw body expected".into()) };
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("raw body expected".into());
+    };
     let job = header(&request, "x-job").ok_or("no job")?.to_owned();
     let ts: i64 = header(&request, "x-ts").and_then(|v| v.parse().ok()).ok_or("no time")?;
     let key = header(&request, "x-key") == Some("1");
@@ -639,7 +646,9 @@ async fn export_chunk(request: tauri::ipc::Request<'_>) -> Result<(), String> {
 /// One drawn GIF frame: the body is its RGBA; `x-job` in the headers.
 #[tauri::command]
 async fn export_gif_frame(request: tauri::ipc::Request<'_>) -> Result<(), String> {
-    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("raw body expected".into()) };
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("raw body expected".into());
+    };
     let job = header(&request, "x-job").ok_or("no job")?.to_owned();
     let bytes = bytes.clone();
     tauri::async_runtime::spawn_blocking(move || export::gif_frame(&job, bytes)).await.map_err(|e| e.to_string())?
@@ -660,8 +669,8 @@ fn export_cancel(job: String) {
 #[cfg(test)]
 pub(crate) mod testing {
     use std::path::Path;
-#[cfg(test)]
-use std::path::PathBuf;
+    #[cfg(test)]
+    use std::path::PathBuf;
     use std::sync::{Mutex, MutexGuard};
 
     use crate::hotkeys::Hotkeys;

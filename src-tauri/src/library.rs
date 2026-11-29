@@ -42,10 +42,14 @@ fn read_meta(dir: &Path) -> Option<Meta> {
 /// Every recording, newest first.
 pub fn list(root: &Path) -> Vec<Item> {
     let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir(root) else { return out };
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return out;
+    };
     for e in rd.flatten() {
         let dir = e.path();
-        let Some(id) = dir.file_name().and_then(|n| n.to_str()).map(str::to_owned) else { continue };
+        let Some(id) = dir.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
+            continue;
+        };
         if dir_of(root, &id).is_none() || !dir.is_dir() {
             continue;
         }
@@ -173,18 +177,26 @@ impl Answer {
 /// (the video element asks again for the rest).
 pub fn serve(root: &Path, backgrounds: &Path, path: &str, range: Option<&str>) -> Answer {
     let path = path.trim_matches('/');
-    let Some((id, name)) = path.split_once('/') else { return Answer::none() };
+    let Some((id, name)) = path.split_once('/') else {
+        return Answer::none();
+    };
     let (file, mime) = if id == "bg" {
         if !crate::backgrounds::name_ok(name) {
             return Answer::none();
         }
         (backgrounds.join(name), crate::backgrounds::mime(name))
     } else {
-        let Some(mime) = mime_of(name) else { return Answer::none() };
-        let Some(dir) = dir_of(root, id) else { return Answer::none() };
+        let Some(mime) = mime_of(name) else {
+            return Answer::none();
+        };
+        let Some(dir) = dir_of(root, id) else {
+            return Answer::none();
+        };
         (dir.join(name), mime)
     };
-    let Ok(len) = std::fs::metadata(&file).map(|m| m.len()) else { return Answer::none() };
+    let Ok(len) = std::fs::metadata(&file).map(|m| m.len()) else {
+        return Answer::none();
+    };
     if let Some((a, b)) = range.and_then(|r| parse_range(r, len)) {
         use std::io::{Read, Seek, SeekFrom};
         let b = b.min(a + 8 * 1024 * 1024 - 1);

@@ -163,7 +163,9 @@ pub fn pick<R: Runtime>(app: &AppHandle<R>, mode: &str) {
         return;
     }
     #[cfg(windows)]
-    let Some(m) = crate::monitors::monitor_under_cursor() else { return };
+    let Some(m) = crate::monitors::monitor_under_cursor() else {
+        return;
+    };
     #[cfg(not(windows))]
     let m = Monitor { handle: 0, left: 0, top: 0, w: 1920, h: 1080, scale: 1.0 };
     let s = app.state::<Store>().get();
@@ -498,7 +500,9 @@ pub fn stop<R: Runtime>(app: &AppHandle<R>) {
 fn stop_with<R: Runtime>(app: &AppHandle<R>, warn: Option<String>) {
     let rec = app.state::<Recording>();
     #[cfg(windows)]
-    let Some(recorder) = rec.current.lock().ok().and_then(|mut c| c.take()) else { return };
+    let Some(recorder) = rec.current.lock().ok().and_then(|mut c| c.take()) else {
+        return;
+    };
     let going = rec.going.lock().ok().and_then(|mut g| g.take());
     let mut st = state_of("saving");
     st.warn = warn.clone();

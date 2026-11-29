@@ -165,29 +165,27 @@ mod imp {
                 .map_err(|e| e.to_string())?;
             let mut rec = Recorder { req, clock, stop, created, size: (0, 0), video: Some(video), sounds, cursor: None };
             let deadline = Instant::now() + Duration::from_secs(6);
-            loop {
-                match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                    Ok(video::Event::Started { w, h, scale, encoder, hardware }) => {
-                        log::info!("recording {}: {w}×{h} with {encoder}{}", rec.req.id, if hardware { " (hardware)" } else { "" });
-                        rec.size = (w, h);
-                        let frame = cursor::Frame { left: rec.req.origin.0, top: rec.req.origin.1, scale: scale as i32 };
-                        let hwnd = match rec.req.source {
-                            video::Source::Window { hwnd } => Some(hwnd),
-                            video::Source::Monitor { .. } => None,
-                        };
-                        let (dir, cclock, cstop) = (rec.req.dir.clone(), Arc::clone(&rec.clock), Arc::clone(&rec.stop));
-                        let size = rec.size;
-                        rec.cursor = std::thread::Builder::new().name("luxcast-cursor".into()).spawn(move || cursor::run(&dir, frame, hwnd, size, cclock, cstop)).ok();
-                        return Ok(rec);
-                    }
-                    Ok(video::Event::Failed(err)) => {
-                        rec.abort();
-                        return Err(err);
-                    }
-                    Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
-                        rec.abort();
-                        return Err(crate::i18n::t("Картинка не пошла: Windows не отдал кадр", "No picture: Windows gave no frame").into());
-                    }
+            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(video::Event::Started { w, h, scale, encoder, hardware }) => {
+                    log::info!("recording {}: {w}×{h} with {encoder}{}", rec.req.id, if hardware { " (hardware)" } else { "" });
+                    rec.size = (w, h);
+                    let frame = cursor::Frame { left: rec.req.origin.0, top: rec.req.origin.1, scale: scale as i32 };
+                    let hwnd = match rec.req.source {
+                        video::Source::Window { hwnd } => Some(hwnd),
+                        video::Source::Monitor { .. } => None,
+                    };
+                    let (dir, cclock, cstop) = (rec.req.dir.clone(), Arc::clone(&rec.clock), Arc::clone(&rec.stop));
+                    let size = rec.size;
+                    rec.cursor = std::thread::Builder::new().name("luxcast-cursor".into()).spawn(move || cursor::run(&dir, frame, hwnd, size, cclock, cstop)).ok();
+                    Ok(rec)
+                }
+                Ok(video::Event::Failed(err)) => {
+                    rec.abort();
+                    Err(err)
+                }
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
+                    rec.abort();
+                    Err(crate::i18n::t("Картинка не пошла: Windows не отдал кадр", "No picture: Windows gave no frame").into())
                 }
             }
         }
@@ -200,18 +198,9 @@ mod imp {
             self.clock.resume(qpc());
         }
 
-        pub fn is_paused(&self) -> bool {
-            self.clock.is_paused()
-        }
-
         /// Recorded so far (pauses left out), ms.
         pub fn elapsed_ms(&self) -> u64 {
             (self.clock.now_us() / 1000).max(0) as u64
-        }
-
-        /// The picture's thread ended by itself (the window closed, the device was lost).
-        pub fn broken(&self) -> bool {
-            self.video.as_ref().is_some_and(|h| h.is_finished())
         }
 
         fn halt(&mut self) {
@@ -350,17 +339,7 @@ mod real {
         let _ = crate::i18n::current();
         let dir = std::env::temp_dir().join(format!("luxcast-real-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let req = Request {
-            id: "test".into(),
-            name: "test".into(),
-            dir: dir.clone(),
-            kind: kind.into(),
-            source,
-            origin: (0, 0),
-            fps: 60,
-            system_audio: true,
-            mic: None,
-        };
+        let req = Request { id: "test".into(), name: "test".into(), dir: dir.clone(), kind: kind.into(), source, origin: (0, 0), fps: 60, system_audio: true, mic: None };
         let warnings = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let w2 = std::sync::Arc::clone(&warnings);
         let started = std::time::Instant::now();

@@ -1,0 +1,158 @@
+# LuxCast
+
+A screen recorder for Windows with an editor. Record an area, a window or a whole screen with the PC's
+sound and your microphone; then lay the recording on a background in a rounded frame with a soft shadow,
+let the camera zoom in where you clicked, draw the cursor bigger and smoother, cut out what you do not
+need and export MP4 or GIF. LuxCast has no account, no upload, no watermark and no telemetry, and it
+makes no network requests.
+
+[Русская версия](README.ru.md)
+
+## What it does
+
+- **Recording.** `Ctrl+Alt+R` (or the tray, or the window's buttons) opens the picker over the screen
+  under the cursor: drag an area (the last one is offered again), click a window, or take the whole
+  screen. «PC sound» and «Microphone» switch the sound; a 3-2-1 and the recording starts. While it
+  records, an area keeps four thin corners and a small plaque at the top shows the time, pause and
+  «Stop». Neither the corners, the plaque nor the editor ever get into the video.
+- **A window, not a rectangle.** A recorded window is followed wherever it goes and seen even when
+  something covers it.
+- **The cursor apart.** The picture is recorded without the cursor; its moves, clicks (left, right,
+  middle, with how long they were held) and its real shapes (arrow, I-beam, hand…) are kept beside it,
+  so the editor draws it anew.
+- **The sound apart.** The PC's sound and the microphone are two tracks with their own volumes. Picture,
+  sound and cursor run on one clock: they stay together, pauses included.
+- **The editor.** A background (a gradient, a colour or your own picture), padding, corner radius and
+  shadow; the cursor's size and smoothing, click rings, a bounce on click, hiding it when it stands still;
+  auto-zoom on clicks (made once, «Auto-zoom again» redoes it) and your own zooms on the timeline, each
+  with its depth, its centre or following the cursor; pieces cut out; 16:9, 9:16, 1:1, 4:3 or as
+  recorded. Every change is saved by itself, and the look becomes the one new recordings start with.
+- **Export.** MP4 (H.264 and AAC; 720p, 1080p, 1440p or the recording's own size; 30 or 60 frames a
+  second) or GIF (360p to 720p, 10 to 24 frames a second), faster than real time on the video card.
+  The preview and the export use the same drawing, so the file is what you saw.
+- **Recordings** are listed in the window: open, rename, show in Explorer, delete (into the Recycle Bin;
+  exported videos stay).
+- **Programs:** the keys work everywhere, everywhere but the programs you list, or only in them. While
+  a recording goes, its key works everywhere, so it can always be stopped.
+- **Tray, Russian and English** interface.
+
+## No FFmpeg
+
+LuxCast records and encodes with what Windows has: Windows Graphics Capture (or DXGI Desktop Duplication
+on a Windows 10 that refuses it), Media Foundation's H.264 and AAC encoders (on the video card when it
+has one), WASAPI for the sound; the editor draws with WebGPU and encodes with WebCodecs. Nothing to
+install besides it.
+
+## Install
+
+The [Releases](../../releases) page has two files, pick one:
+
+- `LuxCast_<version>_x64-setup.exe`, the installer: no administrator rights, a Start menu shortcut,
+  removal from *Settings → Apps*. Removing it also drops «Start with Windows», and with «Delete the
+  application data» ticked, the settings, the logs and the recordings (exported videos stay).
+- `LuxCast-<version>-windows-x64.exe`, one portable file: put it anywhere and run it.
+
+Windows SmartScreen may warn about an unknown publisher, because the files are not code-signed: choose
+«More info», then «Run anyway».
+
+Requirements: Windows 10 version 2004 or later, or Windows 11, with the WebView2 runtime (built into
+Windows 11) and a video card with DirectX 12 for the editor (WebGPU).
+
+## Keys
+
+| Where | Key | What |
+|---|---|---|
+| anywhere | `Ctrl+Alt+R` | the picker; while recording, «Stop» (changeable in the settings) |
+| the picker | `1` `2` `3` | area, window, screen |
+| the picker | `Enter`, `Esc` | start, leave |
+| the window | `Q` `E` | recordings, settings |
+| the window | `1` `2` `3` | a new recording of an area, a window, a screen |
+| the editor | `Space` | play, pause |
+| the editor | `←` `→` (`Shift`: a second) | a frame back, forward |
+| the editor | `Z`, `X` | a zoom here, cut a second out here |
+| the editor | `Del` | remove the chosen zoom or cut |
+| the editor | `Ctrl+Z`, `Ctrl+Y` | undo, redo |
+| the editor | `Ctrl+E` | export |
+
+## Where things are
+
+The settings are in `%APPDATA%\LuxCast\settings.json`, the log in `%APPDATA%\LuxCast\logs`. Each
+recording is a folder in `%LOCALAPPDATA%\LuxCast\recordings\<id>\`: `screen.mp4` (the picture, a
+fragmented MP4 that stays playable even if the PC falls over mid-recording), `system.wav` and `mic.wav`,
+`cursor.json` with the cursor's pictures, `meta.json`, and the editor's `project.json`. Exported videos
+go to «Videos\LuxCast» (changeable in the settings).
+
+## Build from source
+
+You need [Rust](https://rustup.rs) 1.90 or later with the MSVC toolchain (Visual Studio Build Tools,
+«Desktop development with C++») and [Bun](https://bun.sh) 1.2 or later. The window is React with
+Tailwind CSS, the picker, the plaque and the editor are plain TypeScript (the editor draws with WGSL
+shaders), built by Vite; the shell is Tauri 2 in Rust.
+
+```powershell
+bun install
+bun run tauri dev
+```
+
+The pages alone run in a browser too, with stand-ins for the shell: `bun run dev`, then
+`http://127.0.0.1:1432/` (the window), `/pick.html` (the picker), `/bar.html?state=rec` (the plaque) or
+`/editor.html?demo=/demo/rec` (the editor, on a recording's folder copied into `demo\rec`).
+
+The release exe (and with `-Installer` the NSIS installer):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1 -Installer
+```
+
+It lands in `release\`. The script rewrites the build machine's paths out of the binary and checks that
+none are left.
+
+Checks:
+
+```powershell
+bun test
+bun run typecheck
+cd src-tauri
+cargo test
+cargo test -- --ignored
+```
+
+`bun test` checks the pages' logic without a browser: the auto-zoom planner, the camera's spring, the
+cursor's smoothing, cuts and time, the words in both languages, keys. `cargo test` drives the shell on
+tauri's mock runtime with no window: the settings, the keys, the picker's choice, the recordings' list
+and files, NV12 conversion, the cursor's pictures, WAV writing and sound mixing, reading MP4, GIF
+writing, moving an MP4's index to the front. `cargo test -- --ignored` records 2.5 s of a corner of the
+main screen, the whole screen and the taskbar for real into a temporary folder (with
+`LUXCAST_CAPTURE=dxgi`, through Desktop Duplication).
+
+`LuxCast.exe --selftest gpu` checks WebGPU and WebCodecs in the real WebView2, and
+`--selftest record 4` then `--selftest export <id>` record and export for real; all in a hidden window,
+with `LUXCAST_HOME` pointing at a folder of their own.
+
+## How it is put together
+
+| Path | What |
+|---|---|
+| `src-tauri/src/capture/` | the recording: picture (`video.rs`), sound (`audio.rs`), cursor (`cursor.rs`), one clock (`clock.rs`), Media Foundation (`mf.rs`) |
+| `src-tauri/src/record.rs` | the picker, the 3-2-1, the plaque, pause and stop |
+| `src-tauri/src/library.rs` | the recordings on disk and the `luxcast://` protocol for the pages |
+| `src-tauri/src/export.rs`, `demux.rs`, `faststart.rs` | the export's shell half: reading the recording, writing MP4 and GIF |
+| `src/main/` | the window (React) |
+| `src/overlay/` | the picker and the plaque |
+| `src/editor/` | the editor: `model.ts` (project, auto-zoom, camera, cursor), `render.ts` (WebGPU), `exporter.ts` |
+
+## Credits
+
+- LuxCast follows [OpenScreen](https://github.com/getopenscreen/openscreen) (MIT): how the capture is
+  set up, the cursor kept apart, the auto-zoom planner, the zoom's spring and the cursor's smoothing are
+  written anew after it; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+- LuxCast grew out of Lux, a personal assistant, and keeps its look; its siblings are
+  [LuxShot](https://github.com/timaTyannn/LuxShot) and [LuxMorph](https://github.com/timaTyannn/LuxMorph).
+- Fonts: [Geologica](https://github.com/googlefonts/geologica) and [IBM Plex Mono](https://github.com/IBM/plex),
+  both under the SIL Open Font License 1.1 (`src/assets/fonts`). Where Windows has Lux's own YFF Zusker
+  and Disket Mono installed, LuxCast takes those instead; they are not part of it.
+
+## License
+
+[MIT](LICENSE). OpenScreen's notice and the fonts' licences are in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md); the exe carries their texts (Settings → Licences).
