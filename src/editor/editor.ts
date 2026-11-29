@@ -15,7 +15,7 @@ import { setLang, t, size as fmtSize } from "../common/i18n.ts";
 import { svg } from "../common/icons.ts";
 import { runExport, type Choice } from "./exporter.ts";
 import { background, bgUrl, call as invoke, COLORS, demo, fileUrl, GRADIENTS, MESHES, meshCss, open, prepare, type Opened } from "./load.ts";
-import { areaOf, camera, cropOf, cutAt, keptRanges, NOTE_COLORS, normalizeCuts, normalizeSpeeds, outDuration, outSize, pathAt, planZooms, rateAt, smoothPath, SPEEDS, styleOf, toRecording, toVideo, ZOOM_DEPTHS, type Area, type Aspect, type Cut, type Note, type NoteColor, type NoteKind, type Project, type Speed, type Zoom } from "./model.ts";
+import { areaOf, BUILTIN_PRESETS, camera, cropOf, lookOf, cutAt, keptRanges, NOTE_COLORS, normalizeCuts, normalizeSpeeds, outDuration, outSize, pathAt, planZooms, rateAt, smoothPath, SPEEDS, styleOf, toRecording, toVideo, ZOOM_DEPTHS, type Area, type Aspect, type Cut, type Note, type NoteColor, type NoteKind, type Project, type Speed, type Voice, type Zoom } from "./model.ts";
 import { Renderer } from "./render.ts";
 import { sceneAt } from "./scene.ts";
 
@@ -26,8 +26,12 @@ let r: Renderer | null = null;
 let o: Opened | null = null;
 let viewCtx: GPUCanvasContext | null = null;
 let dur = 0;
-type Kind = "zoom" | "cut" | "speed" | "note";
-type Item = Zoom | Cut | Speed | Note;
+type Kind = "zoom" | "cut" | "speed" | "note" | "voice";
+type Item = Zoom | Cut | Speed | Note | Voice;
+/** A narration being recorded: where it starts (recording time). */
+let voiceRec: { t0: number } | null = null;
+/** The narration clips' players, by file. */
+const voiceAudio = new Map<string, HTMLAudioElement>();
 let sel: { kind: Kind; id: number } | null = null;
 /** A note being placed on the preview (a press: a text's centre; a drag: an arrow or a box). */
 let placing: Note | null = null;
@@ -37,7 +41,9 @@ const redoStack: string[] = [];
 let saveTimer = 0;
 let exporting = false;
 let cancelExport = false;
-let lastChoice: Choice = { format: "mp4", height: 1080, fps: 60 };
+let lastChoice: Choice = { format: "mp4", height: 1080, fps: 60, loudness: true };
+/** The looks saved under a name (the settings' presets). */
+let presets: Array<{ name: string; style: Record<string, unknown> }> = [];
 let bgLib: string[] = [];
 let outLabel = "";
 let outPath = "";
@@ -130,6 +136,7 @@ async function boot(): Promise<void> {
   camVideo.addEventListener("seeked", () => paint());
   camVideo.addEventListener("loadeddata", () => paint());
   video.addEventListener("pause", () => {
+    if (voiceRec) void toggleVoice();
     buildTransport();
     syncSounds(false);
   });
@@ -148,6 +155,7 @@ async function load(id: string | null): Promise<void> {
   }
   setLang(o.info.lang);
   bgLib = o.info.backgrounds;
+  presets = o.info.presets ?? [];
   outLabel = o.info.out_label;
   outPath = o.info.out_path;
   dur = o.info.meta.duration_ms / 1000;
@@ -325,6 +333,18 @@ function buildHead(): void {
   head.append(left, right);
   head.setAttribute("data-tauri-drag-region", "");
   left.setAttribute("data-tauri-drag-region", "");
+}
+
+/** A preset laid over the look: the background, the frame, the cursor, everything it names. */
+async function applyLook(style: Record<string, unknown>): Promise<void> {
+  if (!o) return;
+  snapshot();
+  P().look = lookOf({ ...styleOf(P().look), ...style });
+  o.ctx.path = smoothPath(o.ctx.log.moves, P().look.cursorSmooth, o.ctx.log.clicks);
+  r!.setBackground(await background(P().look.bg));
+  buildSide();
+  layout();
+  commit(true);
 }
 
 /** A line into LuxCast's log (window troubles are found from there). */
@@ -647,8 +667,32 @@ function play(): void {
   });
 }
 
+/** The narration clips at the playhead: each plays at its own pace from its place in the video. */
+function syncVoices(playing: boolean): void {
+  if (!o) return;
+  const vt = toVideo(video.currentTime, P().cuts, dur, P().speeds);
+  for (const v of P().voices) {
+    let a = voiceAudio.get(v.file);
+    if (!a) {
+      a = new Audio(fileUrl(o.info.id, v.file));
+      a.crossOrigin = "anonymous";
+      voiceAudio.set(v.file, a);
+    }
+    a.volume = Math.min(1, P().volume.voice);
+    const local = vt - toVideo(v.t0, P().cuts, dur, P().speeds);
+    const len = Number.isFinite(a.duration) ? a.duration : v.t1 - v.t0;
+    if (!playing || voiceRec || local < 0 || local >= len) {
+      if (!a.paused) a.pause();
+      continue;
+    }
+    if (a.paused || Math.abs(a.currentTime - local) > 0.15) a.currentTime = local;
+    if (a.paused) void a.play().catch(() => undefined);
+  }
+}
+
 /** The two sound tracks and the camera follow the picture: started, stopped, pulled back when they drift. */
 function syncSounds(playing: boolean, force = false): void {
+  syncVoices(playing);
   if (hasCam()) {
     const want = Math.max(0, video.currentTime - camStart);
     if (!playing) camVideo.pause();
@@ -764,6 +808,62 @@ function buildSide(): void {
   if (!o) return;
   side.innerHTML = "";
   const look = (): Project["look"] => P().look;
+  // the presets: LuxCast's and the ones saved
+  const pr = section(t("edPresets"));
+  const chips = $("div", "ed-chips");
+  const chip = (label: string, style: Record<string, unknown>, own: string | null): void => {
+    const b = $("button", "ed-chip", `<span>${esc(label)}</span>`) as HTMLButtonElement;
+    b.type = "button";
+    b.addEventListener("click", () => void applyLook(style));
+    if (own !== null) {
+      const x = $("i", "ed-chip-x", svg("x", 8));
+      x.title = t("edPresetDelete");
+      x.addEventListener("click", (e) => {
+        e.stopPropagation();
+        void invoke<typeof presets>("presets_delete", { name: own })
+          .then((l) => {
+            presets = l;
+            buildSide();
+          })
+          .catch((err) => say(String(err), true));
+      });
+      b.append(x);
+    }
+    chips.append(b);
+  };
+  for (const p of BUILTIN_PRESETS) chip(p[lang()], p.style as Record<string, unknown>, null);
+  for (const p of presets) chip(p.name, p.style, p.name);
+  const save = $("button", "ed-chip add", `${svg("plus", 10)}<span>${esc(t("edPresetSave"))}</span>`) as HTMLButtonElement;
+  save.type = "button";
+  save.addEventListener("click", () => {
+    const input = $("input", "ed-input ed-chip-input") as HTMLInputElement;
+    input.maxLength = 40;
+    input.placeholder = t("edPresetName");
+    const done = (keep: boolean): void => {
+      const name = input.value.trim();
+      if (!keep || !name) {
+        input.replaceWith(save);
+        return;
+      }
+      void invoke<typeof presets>("presets_save", { name, style: styleOf(P().look) })
+        .then((l) => {
+          presets = l;
+          buildSide();
+          say(t("edPresetSaved", name));
+        })
+        .catch((err) => say(String(err), true));
+    };
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") done(true);
+      if (e.key === "Escape") done(false);
+    });
+    input.addEventListener("blur", () => done(!!input.value.trim()));
+    save.replaceWith(input);
+    input.focus();
+  });
+  chips.append(save);
+  pr.append(chips);
   // the background
   const bg = section(t("edBg"));
   // a mesh is among the gradients
@@ -832,6 +932,7 @@ function buildSide(): void {
   slider(fr, t("edPadding"), 0, 0.2, () => look().padding, (v) => (look().padding = v), pct);
   slider(fr, t("edRadius"), 0, 40, () => look().radius, (v) => (look().radius = Math.round(v)), (v) => `${Math.round(v)}`);
   slider(fr, t("edShadow"), 0, 1, () => look().shadow, (v) => (look().shadow = v), pct);
+  slider(fr, t("edTilt"), 0, 1, () => look().tilt, (v) => (look().tilt = v), pct);
   // the crop: chosen on the preview
   const cropRow = $("div", "ed-crop-row");
   const cropBtn = $("button", "ed-btn line", `${svg("area", 14)}<span>${esc(t("edCrop"))}</span>`) as HTMLButtonElement;
@@ -938,6 +1039,19 @@ function buildSide(): void {
     { off: !o.info.meta.mic, look: false },
   );
   if (!o.info.meta.mic) so.append($("p", "ed-note", `${esc(t("mic"))}: ${esc(t("edNotRecorded"))}`));
+  slider(
+    so,
+    t("edVoiceVol"),
+    0,
+    2,
+    () => P().volume.voice,
+    (v) => {
+      P().volume.voice = v;
+      syncVoices(!video.paused);
+    },
+    pct,
+    { off: !P().voices.length, look: false },
+  );
   // the format
   const fo = section(t("edFormat"));
   segs(fo, [["auto", t("edAsIs")], ["16:9", "16:9"], ["9:16", "9:16"], ["1:1", "1:1"], ["4:3", "4:3"]] as Array<[Aspect, string]>, () => look().aspect, (v) => {
@@ -965,6 +1079,7 @@ function buildTransport(): void {
   const time = $("span", "ed-time");
   const tool = (icon: string, label: string, keyName: string, f: () => void, disabled = false, cls = ""): HTMLButtonElement => {
     const b = $("button", `ed-tool ${cls}`, `${svg(icon, 13)}<span>${esc(label)}</span><kbd>${keyName}</kbd>`) as HTMLButtonElement;
+    b.title = label;
     b.type = "button";
     b.disabled = disabled;
     b.addEventListener("click", f);
@@ -977,6 +1092,7 @@ function buildTransport(): void {
     tool("zoom", t("edAddZoom"), "Z", addZoomHere),
     tool("timer", t("edAddSpeed"), "S", () => addHere("speed")),
     tool("edit", t("edAddNote"), "N", () => addHere("note")),
+    tool("mic", voiceRec ? t("edVoiceStop") : t("edAddVoice"), "V", () => void toggleVoice(), false, voiceRec ? "rec" : ""),
     tool("cut", t("edAddCut"), "X", addCutHere),
     tool("undo", t("edUndo"), "CTRL+Z", () => undo(true), !undoStack.length, "undo"),
     tool("redo", t("edRedo"), "CTRL+Y", () => undo(false), !redoStack.length, "redo"),
@@ -1005,6 +1121,40 @@ function addZoomHere(): void {
   sel = { kind: "zoom", id: z.id };
   buildTimeline();
   commit();
+}
+
+/** «Voice»: the microphone records while the video plays from here; again (or V, Esc, the end) stops it. */
+async function toggleVoice(): Promise<void> {
+  if (!o) return;
+  if (voiceRec) {
+    const t0 = voiceRec.t0;
+    voiceRec = null;
+    video.pause();
+    try {
+      const clip = await invoke<{ file: string; dur_ms: number }>("voice_stop");
+      snapshot();
+      const v: Voice = { id: Date.now(), t0, t1: t0 + clip.dur_ms / 1000, file: clip.file };
+      P().voices = [...P().voices, v].sort((a, b) => a.t0 - b.t0);
+      sel = { kind: "voice", id: v.id };
+      buildTimeline();
+      commit();
+    } catch (e) {
+      say(String(e), true);
+    }
+    buildTransport();
+    return;
+  }
+  const t0 = video.currentTime;
+  try {
+    await invoke("voice_start", { id: o.info.id });
+  } catch (e) {
+    say(String(e), true);
+    return;
+  }
+  voiceRec = { t0 };
+  say(t("edVoiceOn"));
+  buildTransport();
+  if (video.paused) play();
 }
 
 /** A speed (2×, 3 s) or a note (a text, 3 s, by the cursor) from the playhead. */
@@ -1048,9 +1198,9 @@ function addCutHere(): void {
 
 // ---------------------------------------------------------------- the timeline
 
-const ROWS = { ruler: [0, 26], video: [28, 48], zoom: [80, 30], speed: [114, 30], cut: [148, 30], note: [182, 30] } as const;
-const KINDS: Kind[] = ["zoom", "speed", "cut", "note"];
-const itemsOf = (kind: Kind): Item[] => (kind === "zoom" ? P().zooms : kind === "cut" ? P().cuts : kind === "speed" ? P().speeds : P().notes);
+const ROWS = { ruler: [0, 26], video: [28, 48], zoom: [80, 30], speed: [114, 30], cut: [148, 30], note: [182, 30], voice: [216, 30] } as const;
+const KINDS: Kind[] = ["zoom", "speed", "cut", "note", "voice"];
+const itemsOf = (kind: Kind): Item[] => (kind === "zoom" ? P().zooms : kind === "cut" ? P().cuts : kind === "speed" ? P().speeds : kind === "note" ? P().notes : P().voices);
 
 function xOf(tt: number): number {
   return (tt / Math.max(0.001, dur)) * tlInner.clientWidth;
@@ -1090,11 +1240,16 @@ function buildTimeline(): void {
   const vt = track(ROWS.video, "", "video");
   vt.append($("div", "ed-thumbs"));
   vt.addEventListener("pointerdown", (e) => scrub(e, vt));
-  const names: Record<Kind, string> = { zoom: t("edTrackZoom"), speed: t("edTrackSpeed"), cut: t("edTrackCut"), note: t("edTrackNote") };
+  const names: Record<Kind, string> = { zoom: t("edTrackZoom"), speed: t("edTrackSpeed"), cut: t("edTrackCut"), note: t("edTrackNote"), voice: t("edTrackVoice") };
   for (const kind of KINDS) {
     const el = track(ROWS[kind], names[kind], kind);
     el.addEventListener("pointerdown", (e) => {
       if ((e.target as Element).closest(".ed-block")) return;
+      // a voice is spoken, not drawn: the track only seeks there
+      if (kind === "voice") {
+        seek(tOf(e.clientX));
+        return;
+      }
       newBlock(e, kind);
     });
   }
@@ -1160,6 +1315,7 @@ function blockLabel(kind: Kind, it: Item): string {
     return `${svg("zoom", 11)}<span>${n1(z.z)}×${z.follow ? " ↝" : ""}</span>`;
   }
   if (kind === "speed") return `${svg("timer", 11)}<span>${n1((it as Speed).rate)}×</span>`;
+  if (kind === "voice") return `${svg("mic", 11)}<span>${(it.t1 - it.t0).toFixed(1).replace(".", ",")}</span>`;
   if (kind === "note") {
     const n = it as Note;
     const what = n.kind === "text" ? n.text.trim() || "…" : n.kind === "arrow" ? t("edNoteArrow") : t("edNoteBox");
@@ -1225,7 +1381,8 @@ function newBlock(e: PointerEvent, kind: Kind): void {
 function dragBlock(e: PointerEvent, el: HTMLElement, kind: Kind, it: Item): void {
   e.stopPropagation();
   const b = el.getBoundingClientRect();
-  const edge = e.clientX - b.left < 8 ? "l" : b.right - e.clientX < 8 ? "r" : "m";
+  // a voice keeps its length: it only moves
+  const edge = kind === "voice" ? "m" : e.clientX - b.left < 8 ? "l" : b.right - e.clientX < 8 ? "r" : "m";
   const start = { t0: it.t0, t1: it.t1 };
   const x0 = e.clientX;
   let moved = false;
@@ -1257,6 +1414,7 @@ function dragBlock(e: PointerEvent, el: HTMLElement, kind: Kind, it: Item): void
       if (kind === "cut") P().cuts = normalizeCuts(P().cuts, dur);
       else if (kind === "speed") P().speeds = normalizeSpeeds(P().speeds, dur);
       else if (kind === "note") P().notes.sort((a, c) => a.t0 - c.t0);
+      else if (kind === "voice") P().voices.sort((a, c) => a.t0 - c.t0);
       else P().zooms.sort((a, c) => a.t0 - c.t0);
       paintTimeline();
       commit();
@@ -1267,6 +1425,7 @@ function dragBlock(e: PointerEvent, el: HTMLElement, kind: Kind, it: Item): void
     if (kind === "zoom") openZoom(it as Zoom);
     else if (kind === "speed") openSpeed(it as Speed);
     else if (kind === "note") openNote(it as Note);
+    else if (kind === "voice") openVoice(it as Voice);
     else openCut(it as Cut);
   };
   document.body.style.cursor = edge === "m" ? "grabbing" : "ew-resize";
@@ -1300,6 +1459,14 @@ function deleteButton(kind: Kind, id: number): HTMLButtonElement {
     deleteSelected();
   });
   return del;
+}
+
+function openVoice(v: Voice): void {
+  popZoom.innerHTML = `<span class="micro">${esc(t("edVoicePop"))}</span><p class="ed-note">${fmt(v.t0)}, ${(v.t1 - v.t0).toFixed(1).replace(".", ",")} ${esc(t("edSeconds"))}</p>`;
+  const actions = $("div", "ed-pop-actions");
+  actions.append(deleteButton("voice", v.id));
+  popZoom.append(actions);
+  placePop(popZoom, tlInner.querySelector(".ed-block.voice.sel") ?? tlInner);
 }
 
 function openSpeed(s: Speed): void {
@@ -1443,6 +1610,7 @@ function deleteSelected(): void {
   if (sel.kind === "zoom") P().zooms = P().zooms.filter((z) => z.id !== id);
   else if (sel.kind === "speed") P().speeds = P().speeds.filter((s) => s.id !== id);
   else if (sel.kind === "note") P().notes = P().notes.filter((n) => n.id !== id);
+  else if (sel.kind === "voice") P().voices = P().voices.filter((v) => v.id !== id);
   else P().cuts = P().cuts.filter((c) => c.id !== id);
   paintTime();
   sel = null;
@@ -1519,6 +1687,15 @@ function buildExport(): void {
   const sizes: Array<[number, string]> = choice.format === "gif" ? [[360, "360p"], [480, "480p"], [720, "720p"]] : [[720, "720p"], [1080, "1080p"], [1440, "1440p"], ...(src === 720 || src === 1080 || src === 1440 ? [] : ([[src, t("exSource")]] as Array<[number, string]>))];
   segs(row(t("exSize")), sizes, () => choice.height, (v) => (choice.height = v));
   segs(row(t("exFps")), (choice.format === "gif" ? [10, 15, 24] : [30, 60]).map((f) => [f, String(f)] as [number, string]), () => choice.fps, (v) => (choice.fps = v));
+  if (choice.format === "mp4") {
+    const lb = $("button", `ed-toggle${choice.loudness ? " on" : ""}`, `<span>${esc(t("exLoudness"))}</span><i></i>`) as HTMLButtonElement;
+    lb.type = "button";
+    lb.addEventListener("click", () => {
+      choice.loudness = !choice.loudness;
+      lb.classList.toggle("on", choice.loudness);
+    });
+    popExport.append(lb, $("p", "ed-note", esc(t("exLoudnessNote"))));
+  }
   const where = $("p", "ed-note", `${esc(t("exWhere"))}: ${esc(outLabel)}`);
   where.title = outPath;
   const actions = $("div", "ed-pop-actions");
@@ -1590,7 +1767,8 @@ function keys(e: KeyboardEvent): void {
     return;
   }
   if (e.key === "Escape") {
-    if (exporting) cancelExport = true;
+    if (voiceRec) void toggleVoice();
+    else if (exporting) cancelExport = true;
     else if (popExport.classList.contains("on")) popExport.classList.remove("on");
     else closePop();
     return;
@@ -1618,6 +1796,7 @@ function keys(e: KeyboardEvent): void {
   } else if (e.code === "KeyZ") addZoomHere();
   else if (e.code === "KeyX") addCutHere();
   else if (e.code === "KeyS") addHere("speed");
+  else if (e.code === "KeyV") void toggleVoice();
   else if (e.code === "KeyN") addHere("note");
   else if (e.key === "Delete" || e.key === "Backspace") deleteSelected();
   else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {

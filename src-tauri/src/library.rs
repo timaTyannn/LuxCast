@@ -132,6 +132,7 @@ pub fn mime_of(name: &str) -> Option<&'static str> {
     Some(match name {
         "screen.mp4" | "camera.mp4" => "video/mp4",
         "system.wav" | "mic.wav" => "audio/wav",
+        n if crate::export::voice_name_ok(n) => "audio/wav",
         "cursor.json" | "meta.json" | "project.json" => "application/json",
         "thumb.png" => "image/png",
         "bg.png" => "image/png",

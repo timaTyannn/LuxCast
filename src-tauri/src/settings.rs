@@ -35,6 +35,8 @@ pub struct Settings {
     pub camera: bool,
     /// Which camera (a device id); empty = the first one.
     pub camera_device: String,
+    /// Looks saved in the editor under a name (at most 20).
+    pub presets: Vec<Preset>,
     /// Frames per second: 30 | 60.
     pub fps: u32,
     /// The 3-2-1 before the recording starts.
@@ -64,6 +66,7 @@ impl Default for Settings {
             mic_device: String::new(),
             camera: false,
             camera_device: String::new(),
+            presets: Vec::new(),
             fps: 60,
             countdown: true,
             last_rect: None,
@@ -104,6 +107,13 @@ fn word(p: &str) -> String {
     }
 }
 
+/// A look saved under a name (the editor's «Presets»).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Preset {
+    pub name: String,
+    pub style: Value,
+}
+
 /// Keeps every value inside what the app understands.
 pub fn sanitize(mut s: Settings) -> Settings {
     if !matches!(s.lang.as_str(), "auto" | "ru" | "en") {
@@ -130,9 +140,17 @@ pub fn sanitize(mut s: Settings) -> Settings {
     }
     // the style: an object of simple values, at most 40 of them
     let simple = |v: &Value| !v.is_object() && !v.is_array();
-    if !s.style.as_object().is_some_and(|o| o.len() <= 40 && o.values().all(simple)) {
+    let style_ok = |st: &Value| st.as_object().is_some_and(|o| o.len() <= 40 && o.values().all(simple));
+    if !style_ok(&s.style) {
         s.style = Value::Object(Default::default());
     }
+    // the presets: named looks of the same kind, named once each, 20 at most
+    let mut seen = std::collections::HashSet::new();
+    s.presets.retain_mut(|p| {
+        p.name = p.name.trim().chars().take(40).collect();
+        !p.name.is_empty() && style_ok(&p.style) && seen.insert(p.name.to_lowercase())
+    });
+    s.presets.truncate(20);
     if !matches!(s.apps_mode.as_str(), "all" | "except" | "only") {
         s.apps_mode = "all".into();
     }
@@ -294,5 +312,12 @@ mod tests {
         assert_eq!(broken.get(), Settings::default());
         assert!(dir.join("settings.broken.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn presets_are_named_once_and_kept_simple() {
+        let s = parse(r#"{"presets": [{"name": " Мой ", "style": {"radius": 4}}, {"name": "мой", "style": {}}, {"name": "", "style": {}}, {"name": "x", "style": {"a": [1]}}]}"#).unwrap();
+        assert_eq!(s.presets.len(), 1);
+        assert_eq!(s.presets[0].name, "Мой");
     }
 }

@@ -76,6 +76,7 @@ pub struct Info {
     pub out_label: String,
     pub out_path: String,
     pub backgrounds: Vec<String>,
+    pub presets: Vec<crate::settings::Preset>,
 }
 
 pub fn info<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<Info, String> {
@@ -94,6 +95,7 @@ pub fn info<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<Info, String> {
         out_label: crate::win::human_path(&out, &crate::win::known_folders()),
         out_path: out.to_string_lossy().into_owned(),
         backgrounds: crate::backgrounds::list(&crate::paths::backgrounds_dir()),
+        presets: s.presets.clone(),
     })
 }
 

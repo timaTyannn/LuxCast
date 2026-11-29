@@ -18,6 +18,7 @@ export interface Info {
   out_label: string;
   out_path: string;
   backgrounds: string[];
+  presets: Array<{ name: string; style: Record<string, unknown> }>;
 }
 
 /** In a plain browser (`bun run dev`): `editor.html?demo=<folder>` opens a recording's folder served by
@@ -37,7 +38,7 @@ export async function call<T>(cmd: string, args?: Record<string, unknown>): Prom
     const meta = (await fetch(`${demoBase}/meta.json`).then((r) => r.json())) as Meta;
     const project = await fetch(`${demoBase}/project.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
     const ru = navigator.language.startsWith("ru");
-    return { id: meta.id, meta, project, style: {}, lang: ru ? "ru" : "en", out_label: ru ? "Видео\\LuxCast" : "Videos\\LuxCast", out_path: "", backgrounds: [] } satisfies Info as T;
+    return { id: meta.id, meta, project, style: {}, lang: ru ? "ru" : "en", out_label: ru ? "Видео\\LuxCast" : "Videos\\LuxCast", out_path: "", backgrounds: [], presets: [] } satisfies Info as T;
   }
   if (cmd === "app_view") return { lang: navigator.language.startsWith("ru") ? "ru" : "en" } as T;
   return null as T;

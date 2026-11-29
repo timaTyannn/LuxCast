@@ -46,6 +46,8 @@ export interface Scene {
   /** The same a moment before (the motion blur's shutter), and in how many steps to smear between. */
   cropBefore: { x: number; y: number; w: number; h: number };
   blurSteps: number;
+  /** Screen px → the frame's own place (0 … 1), row by row: the 3D tilt's inverse homography. */
+  hinv: number[];
   sprites: Sprite[];
   /** Drawn with Canvas 2D over everything (the notes, the camera), W × H; none when nothing is there. */
   layer: ((g: OffscreenCanvasRenderingContext2D) => void) | null;
@@ -68,6 +70,9 @@ struct U {
   blobPos: array<vec4f, 4>,
   blobCol: array<vec4f, 4>,
   cropBefore: vec4f,
+  hinv0: vec4f,
+  hinv1: vec4f,
+  hinv2: vec4f,
 };
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var samp: sampler;
@@ -116,17 +121,23 @@ fn rounded(p: vec2f, c: vec2f, half: vec2f, r: f32) -> f32 {
   }
   let c = u.frame.xy + u.frame.zw * 0.5;
   let half = u.frame.zw * 0.5;
+  // the screen point in the frame's own flat place (through the 3D tilt; plain when there is none)
+  let pp = vec3f(p, 1.0);
+  let hq = vec3f(dot(u.hinv0.xyz, pp), dot(u.hinv1.xyz, pp), dot(u.hinv2.xyz, pp));
+  let raw = hq.xy / hq.z;
+  let local = u.frame.xy + raw * u.frame.zw;
+  let d = rounded(local, c, half, u.radius);
+  let fw = max(fwidth(d), 0.001);
   // the shadow: the frame's rounded box, 18 px lower at 1080 p, blurred over 48 px
   if (u.shadow > 0.0) {
     let blur = 48.0 * u.scale;
-    let ds = rounded(p - vec2f(0.0, 18.0 * u.scale), c, half, u.radius);
+    let ds = rounded(local - vec2f(0.0, 18.0 * u.scale), c, half, u.radius);
     let a = u.shadow * 0.75 * (1.0 - smoothstep(-blur * 0.4, blur, ds));
     col = mix(col, vec3f(0.0), a);
   }
   // the recording, through the camera, with a one-pixel soft edge
-  let d = rounded(p, c, half, u.radius);
-  let inside = clamp(0.5 - d, 0.0, 1.0);
-  let uv = clamp((p - u.frame.xy) / u.frame.zw, vec2f(0.0), vec2f(1.0));
+  let inside = clamp(0.5 - d / fw, 0.0, 1.0);
+  let uv = clamp(raw, vec2f(0.0), vec2f(1.0));
   // the motion blur: the picture taken along the camera's way over the shutter (one step when it stands)
   let n = max(1, i32(u.steps));
   var v = vec3f(0.0);
@@ -294,7 +305,7 @@ export class Renderer {
       primitive: { topology: "triangle-list" },
     });
     const sampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
-    const ubo = device.createBuffer({ size: 256, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const ubo = device.createBuffer({ size: 320, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const subo = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const inst = device.createBuffer({ size: 48 * 64, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
     const atlas = device.createTexture({ size: [ATLAS, ATLAS], format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
@@ -330,7 +341,7 @@ export class Renderer {
   draw(ctx: GPUCanvasContext, video: HTMLVideoElement | VideoFrame, sc: Scene): void {
     const d = this.device;
     const bg = this.bg;
-    const u = new Float32Array(64);
+    const u = new Float32Array(80);
     u.set([sc.W, sc.H, bg.kind === "color" ? 0 : bg.kind === "gradient" ? 1 : bg.kind === "image" ? 2 : 3, sc.shadow], 0);
     const c0 = bg.kind === "color" ? bg.c : bg.kind === "gradient" ? bg.a : bg.kind === "mesh" ? bg.base : [0, 0, 0];
     const c1 = bg.kind === "gradient" ? bg.b : c0;
@@ -347,6 +358,10 @@ export class Renderer {
     } else u.set([1, 1, 0, 0], 20);
     u.set([sc.frame.r, sc.H / 1080, sc.blurSteps, 0], 24);
     u.set([sc.cropBefore.x, sc.cropBefore.y, sc.cropBefore.w, sc.cropBefore.h], 60);
+    const hi = sc.hinv;
+    u.set([hi[0], hi[1], hi[2], 0], 64);
+    u.set([hi[3], hi[4], hi[5], 0], 68);
+    u.set([hi[6], hi[7], hi[8], 0], 72);
     if (bg.kind === "mesh") {
       bg.blobs.slice(0, 4).forEach((b, i) => {
         u.set([b.x, b.y, b.r, 0], 28 + i * 4);

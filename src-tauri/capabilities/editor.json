@@ -30,6 +30,10 @@
     "allow-export-cancel",
     "allow-bg-desktop",
     "allow-editor-hub",
-    "allow-ui-log"
+    "allow-ui-log",
+    "allow-presets-save",
+    "allow-presets-delete",
+    "allow-voice-start",
+    "allow-voice-stop"
   ]
 }

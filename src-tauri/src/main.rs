@@ -20,6 +20,7 @@ mod faststart;
 mod hotkeys;
 mod i18n;
 mod library;
+mod loudness;
 mod monitors;
 mod paths;
 mod record;
@@ -27,6 +28,7 @@ mod selftest;
 mod settings;
 mod stretch;
 mod tray;
+mod voice;
 mod win;
 
 use std::path::Path;
@@ -109,6 +111,10 @@ fn main() {
             bg_desktop,
             editor_hub,
             ui_log,
+            presets_save,
+            presets_delete,
+            voice_start,
+            voice_stop,
             export_track,
             export_samples,
             export_begin,
@@ -609,6 +615,44 @@ async fn ui_log(app: AppHandle, line: String) {
     if line.starts_with("titlebar press") {
         diag::windows(&app, "titlebar press");
     }
+}
+
+/// «Save the look»: `style` under `name` (the same name is replaced; the newest first). The presets now.
+#[tauri::command]
+fn presets_save(app: AppHandle, name: String, style: Value) -> Result<Vec<settings::Preset>, String> {
+    let mut list = app.state::<Store>().get().presets;
+    let name = name.trim().to_owned();
+    if name.is_empty() {
+        return Err(i18n::t("Нужно название", "A name is needed").into());
+    }
+    list.retain(|p| p.name.to_lowercase() != name.to_lowercase());
+    list.insert(0, settings::Preset { name, style });
+    list.truncate(20);
+    change(&app, &serde_json::json!({ "presets": list }))?;
+    Ok(app.state::<Store>().get().presets)
+}
+
+/// The editor's «Voice»: the microphone (the settings' one) recorded beside recording `id`.
+#[tauri::command]
+async fn voice_start(app: AppHandle, id: String) -> Result<String, String> {
+    let dir = library::dir_of(&paths::recordings_dir(), &id).filter(|d| d.is_dir()).ok_or("no recording")?;
+    let mic = app.state::<Store>().get().mic_device;
+    tauri::async_runtime::spawn_blocking(move || voice::start(dir, mic)).await.map_err(|e| e.to_string())?
+}
+
+/// The narration stopped: its file and length.
+#[tauri::command]
+async fn voice_stop() -> Result<voice::Clip, String> {
+    tauri::async_runtime::spawn_blocking(voice::stop).await.map_err(|e| e.to_string())?
+}
+
+/// A saved look taken away. The presets now.
+#[tauri::command]
+fn presets_delete(app: AppHandle, name: String) -> Result<Vec<settings::Preset>, String> {
+    let mut list = app.state::<Store>().get().presets;
+    list.retain(|p| p.name != name);
+    change(&app, &serde_json::json!({ "presets": list }))?;
+    Ok(app.state::<Store>().get().presets)
 }
 
 /// The editor's «Recordings»: back to the window with the list (the editor closes, its project saved).

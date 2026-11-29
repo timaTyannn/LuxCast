@@ -1,6 +1,6 @@
 /** The editor's model (`bun test`). */
 import { describe, expect, test } from "bun:test";
-import { areaOf, bounce, camera, clampCam, cropOf, cutAt, noteAlpha, noteOf, normalizeSpeeds, pieces, rateAt, speedOf, DEFAULT_LOOK, followCentres, frameRect, idleFade, keptRanges, lookOf, mix, normalizeCuts, outDuration, outSize, panEase, pathAt, planZooms, projectOf, rampOf, shapeAt, smoothPath, spring, styleOf, toRecording, toVideo, zoomEase, type CursorLog, type Meta, type Zoom } from "./model.ts";
+import { apply3, areaOf, bounce, invert3, squareToQuad, tiltQuad, camera, clampCam, cropOf, cutAt, noteAlpha, noteOf, normalizeSpeeds, pieces, rateAt, speedOf, DEFAULT_LOOK, followCentres, frameRect, idleFade, keptRanges, lookOf, mix, normalizeCuts, outDuration, outSize, panEase, pathAt, planZooms, projectOf, rampOf, shapeAt, smoothPath, spring, styleOf, toRecording, toVideo, zoomEase, type CursorLog, type Meta, type Zoom } from "./model.ts";
 
 const meta: Meta = { id: "1", name: "Запись", created: 0, source: "area", w: 1920, h: 1080, fps: 60, duration_ms: 60_000, system_audio: true, mic: false };
 const log = (clicks: CursorLog["clicks"], moves: CursorLog["moves"] = []): CursorLog => ({ version: 1, w: 1920, h: 1080, moves, clicks, shapes: [[0, 0], [5000, -1], [6000, 1]], kinds: [] });
@@ -154,7 +154,7 @@ describe("the project", () => {
     const l = lookOf({ bg: "image:bg-1.png", padding: 5, aspect: "21:9", cursorShow: "yes" });
     expect([l.bg, l.padding, l.aspect, l.cursorShow]).toEqual(["image:bg-1.png", 0.2, "auto", true]);
     expect(lookOf({ bg: "image:../x" }).bg).toBe(DEFAULT_LOOK.bg);
-    expect(Object.keys(styleOf(DEFAULT_LOOK)).length).toBe(17);
+    expect(Object.keys(styleOf(DEFAULT_LOOK)).length).toBe(18);
   });
   test("a saved project is read back inside the recording", () => {
     const p = projectOf({ name: " Демо ", zooms: [{ id: 1, t0: 1, t1: 99, z: 9, cx: 5000, cy: 10, follow: 1 }, { t0: 5, t1: 5.1 }], cuts: [{ id: 1, t0: 0, t1: 2 }], volume: { system: 3 } }, meta, { radius: 20 });
@@ -163,7 +163,8 @@ describe("the project", () => {
     const old = projectOf({ zooms: [{ id: 2, t0: 1, t1: 3, z: 1.5, cx: 10, cy: 10, follow: false, auto: true }] }, meta, null);
     expect(old.zooms[0].follow).toBe(true);
     expect(p.cuts.length).toBe(1);
-    expect(p.volume).toEqual({ system: 2, mic: 1 });
+    expect(p.volume).toEqual({ system: 2, mic: 1, voice: 1 });
+    expect(projectOf({ voices: [{ id: 1, t0: 2, t1: 5, file: "voice-1.wav" }, { t0: 1, t1: 2, file: "../x.wav" }] }, meta, null).voices).toEqual([{ id: 1, t0: 2, t1: 5, file: "voice-1.wav" }]);
     expect(p.look.radius).toBe(20);
     const fresh = projectOf(null, meta, { radius: 20 });
     expect([fresh.name, fresh.look.radius, fresh.autoDone]).toEqual(["Запись", 20, false]);
@@ -233,5 +234,40 @@ describe("notes", () => {
     expect(noteAlpha(n, 1.1)).toBeCloseTo(0.5);
     expect(noteAlpha(n, 2)).toBe(1);
     expect(projectOf({ notes: [{ t0: 1, t1: 2 }, null] }, meta, null).notes.length).toBe(1);
+  });
+});
+
+describe("the 3D tilt", () => {
+  const fr = { x: 100, y: 50, w: 800, h: 450 };
+  test("flat: the homography is the frame's rectangle", () => {
+    const q = tiltQuad(fr, 0);
+    expect(q).toEqual([[100, 50], [900, 50], [900, 500], [100, 500]]);
+    const h = squareToQuad(q);
+    expect(apply3(h, 0.5, 0.5)).toEqual([500, 275]);
+    const back = apply3(invert3(h), 900, 500);
+    expect(back[0]).toBeCloseTo(1, 9);
+    expect(back[1]).toBeCloseTo(1, 9);
+  });
+  test("turned: the far side shorter, everything inside the frame's place, corners round-trip", () => {
+    const q = tiltQuad(fr, 1);
+    const left = q[3][1] - q[0][1];
+    const right = q[2][1] - q[1][1];
+    expect(right).toBeLessThan(left);
+    for (const [x, y] of q) {
+      expect(x).toBeGreaterThanOrEqual(fr.x - 1e-6);
+      expect(x).toBeLessThanOrEqual(fr.x + fr.w + 1e-6);
+      expect(y).toBeGreaterThanOrEqual(fr.y - 1e-6);
+      expect(y).toBeLessThanOrEqual(fr.y + fr.h + 1e-6);
+    }
+    const h = squareToQuad(q);
+    const units: Array<[number, number]> = [[0, 0], [1, 0], [1, 1], [0, 1]];
+    units.forEach(([u, v], i) => {
+      const [x, y] = apply3(h, u, v);
+      expect(x).toBeCloseTo(q[i][0], 6);
+      expect(y).toBeCloseTo(q[i][1], 6);
+      const [bu, bv] = apply3(invert3(h), x, y);
+      expect(bu).toBeCloseTo(u, 6);
+      expect(bv).toBeCloseTo(v, 6);
+    });
   });
 });

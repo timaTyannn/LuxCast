@@ -111,6 +111,25 @@ export interface Note {
 
 export type CamCorner = "tl" | "tr" | "bl" | "br";
 
+/**
+ * Narration recorded in the editor: `voice-<n>.wav`, starting with the recording's moment `t0` and
+ * playing at its own pace (as long as it was spoken: `t1` − `t0` of the recording when it was made).
+ */
+export interface Voice {
+  id: number;
+  t0: number;
+  t1: number;
+  file: string;
+}
+
+/** Looks that come with LuxCast (a preset is a part of the look, laid over the current one). */
+export const BUILTIN_PRESETS: Array<{ id: string; ru: string; en: string; style: Partial<Look> }> = [
+  { id: "lux", ru: "Lux", en: "Lux", style: { bg: "mesh:aurora", padding: 0.08, radius: 16, shadow: 0.6, cursorSize: 1.4, cursorSmooth: 0.5, motionBlur: 0.5, aspect: "auto" } },
+  { id: "clean", ru: "Без рамки", en: "No frame", style: { bg: "color:black", padding: 0, radius: 0, shadow: 0, motionBlur: 0.3 } },
+  { id: "talk", ru: "Презентация", en: "Presentation", style: { bg: "gradient:dusk", padding: 0.1, radius: 20, shadow: 0.8, aspect: "16:9", zoomDepth: 1.5, tilt: 0.45 } },
+  { id: "reels", ru: "Соцсети 9:16", en: "Social 9:16", style: { bg: "mesh:neon", padding: 0.05, radius: 24, aspect: "9:16", zoomDepth: 2.2, cursorSize: 1.8, motionBlur: 0.6 } },
+];
+
 export type Aspect = "auto" | "16:9" | "9:16" | "1:1" | "4:3";
 
 /** A part of the recording, recording px: the crop, or all of it. */
@@ -149,6 +168,8 @@ export interface Look {
   camCorner: CamCorner;
   camSize: number;
   camRound: boolean;
+  /** The frame turned in 3D, as if seen from the side: 0 (flat) … 1. */
+  tilt: number;
 }
 
 export interface Project {
@@ -159,11 +180,12 @@ export interface Project {
   cuts: Cut[];
   /** The planner ran on this recording (it runs once by itself; later only on «Auto-zoom again»). */
   autoDone: boolean;
-  volume: { system: number; mic: number };
+  volume: { system: number; mic: number; voice: number };
   /** The part of the recording kept (recording px), or none: all of it. */
   crop: Area | null;
   speeds: Speed[];
   notes: Note[];
+  voices: Voice[];
 }
 
 export const DEFAULT_LOOK: Look = {
@@ -184,10 +206,11 @@ export const DEFAULT_LOOK: Look = {
   camCorner: "br",
   camSize: 0.26,
   camRound: true,
+  tilt: 0,
 };
 
 /** The look's keys the settings keep as «the last style» (simple values only). */
-export const STYLE_KEYS: Array<keyof Look> = ["bg", "padding", "radius", "shadow", "cursorSize", "cursorSmooth", "cursorShow", "cursorHide", "clickRing", "clickBounce", "zoomDepth", "aspect", "motionBlur", "camShow", "camCorner", "camSize", "camRound"];
+export const STYLE_KEYS: Array<keyof Look> = ["bg", "padding", "radius", "shadow", "cursorSize", "cursorSmooth", "cursorShow", "cursorHide", "clickRing", "clickBounce", "zoomDepth", "aspect", "motionBlur", "camShow", "camCorner", "camSize", "camRound", "tilt"];
 
 const clamp = (v: number, a: number, b: number): number => Math.min(Math.max(v, a), b);
 const num = (v: unknown, d: number, a: number, b: number): number => (typeof v === "number" && Number.isFinite(v) ? clamp(v, a, b) : d);
@@ -217,6 +240,7 @@ export function lookOf(raw: unknown): Look {
     camCorner: (["tl", "tr", "bl", "br"] as CamCorner[]).includes(r.camCorner as CamCorner) ? (r.camCorner as CamCorner) : d.camCorner,
     camSize: num(r.camSize, d.camSize, 0.12, 0.5),
     camRound: bool(r.camRound, d.camRound),
+    tilt: num(r.tilt, d.tilt, 0, 1),
   };
 }
 
@@ -327,10 +351,15 @@ export function projectOf(raw: unknown, meta: Meta, style: unknown): Project {
     zooms: zooms.sort((a, b) => a.t0 - b.t0),
     cuts,
     autoDone: !!r?.autoDone,
-    volume: { system: num(vol.system, 1, 0, 2), mic: num(vol.mic, 1, 0, 2) },
+    volume: { system: num(vol.system, 1, 0, 2), mic: num(vol.mic, 1, 0, 2), voice: num(vol.voice, 1, 0, 2) },
     crop: cropOf(r?.crop, meta),
     speeds: Array.isArray(r?.speeds) ? normalizeSpeeds(r!.speeds as Speed[], dur) : [],
     notes: Array.isArray(r?.notes) ? (r!.notes as unknown[]).map((n) => noteOf(n, meta, dur)).filter((n): n is Note => !!n) : [],
+    voices: Array.isArray(r?.voices)
+      ? (r!.voices as Voice[])
+          .filter((v) => v && typeof v.file === "string" && /^voice-\d{1,20}\.wav$/.test(v.file) && Number.isFinite(v.t0) && Number.isFinite(v.t1) && v.t1 > v.t0)
+          .map((v, i) => ({ id: Number.isFinite(v.id) ? v.id : i + 1, t0: clamp(v.t0, 0, dur), t1: clamp(v.t1, 0, dur + 3600), file: v.file }))
+      : [],
   };
 }
 
@@ -793,6 +822,74 @@ export function outSize(aspect: Aspect, height: number, meta: { w: number; h: nu
     h = height;
   }
   return [w - (w % 2), h - (h % 2)];
+}
+
+/** A 3 × 3 matrix, row by row. */
+export type Mat3 = [number, number, number, number, number, number, number, number, number];
+type Pt = [number, number];
+
+/** The homography taking the unit square ((0,0), (1,0), (1,1), (0,1)) to the quad `q` (Heckbert). */
+export function squareToQuad(q: [Pt, Pt, Pt, Pt]): Mat3 {
+  const [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = q;
+  const dx1 = x1 - x2;
+  const dx2 = x3 - x2;
+  const dx3 = x0 - x1 + x2 - x3;
+  const dy1 = y1 - y2;
+  const dy2 = y3 - y2;
+  const dy3 = y0 - y1 + y2 - y3;
+  if (Math.abs(dx3) < 1e-9 && Math.abs(dy3) < 1e-9) return [x1 - x0, x3 - x0, x0, y1 - y0, y3 - y0, y0, 0, 0, 1];
+  const den = dx1 * dy2 - dx2 * dy1;
+  const g = (dx3 * dy2 - dx2 * dy3) / den;
+  const h = (dx1 * dy3 - dx3 * dy1) / den;
+  return [x1 - x0 + g * x1, x3 - x0 + h * x3, x0, y1 - y0 + g * y1, y3 - y0 + h * y3, y0, g, h, 1];
+}
+
+/** The inverse of a 3 × 3 matrix (row by row). */
+export function invert3(m: Mat3): Mat3 {
+  const [a, b, c, d, e, f, g, h, i] = m;
+  const A = e * i - f * h;
+  const B = -(d * i - f * g);
+  const C = d * h - e * g;
+  const det = a * A + b * B + c * C || 1e-12;
+  return [A / det, -(b * i - c * h) / det, (b * f - c * e) / det, B / det, (a * i - c * g) / det, -(a * f - c * d) / det, C / det, -(a * h - b * g) / det, (a * e - b * d) / det];
+}
+
+/** `m` applied to (u, v). */
+export function apply3(m: Mat3, u: number, v: number): Pt {
+  const w = m[6] * u + m[7] * v + m[8];
+  return [(m[0] * u + m[1] * v + m[2]) / w, (m[3] * u + m[4] * v + m[5]) / w];
+}
+
+/**
+ * The frame's corners turned in 3D by `tilt` (0 … 1: up to 22° about the upright axis, 9° about the
+ * level one, the right side going away), in perspective, then fitted back inside the frame's place.
+ * Order: top left, top right, bottom right, bottom left.
+ */
+export function tiltQuad(fr: { x: number; y: number; w: number; h: number }, tilt: number): [Pt, Pt, Pt, Pt] {
+  const corners: Array<[number, number]> = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
+  const cx = fr.x + fr.w / 2;
+  const cy = fr.y + fr.h / 2;
+  if (tilt <= 0.001) return corners.map(([u, v]) => [cx + u * fr.w, cy + v * fr.h]) as [Pt, Pt, Pt, Pt];
+  const ay = (22 * Math.PI * tilt) / 180;
+  const ax = (9 * Math.PI * tilt) / 180;
+  const f = 2.2 * Math.max(fr.w, fr.h);
+  const pts = corners.map(([u, v]): Pt => {
+    const x = u * fr.w;
+    const y = v * fr.h;
+    // about the upright axis, then the level one
+    const x1 = x * Math.cos(ay);
+    const z1 = x * Math.sin(ay);
+    const y2 = y * Math.cos(ax) - z1 * Math.sin(ax);
+    const z2 = y * Math.sin(ax) + z1 * Math.cos(ax);
+    const s = f / (f + z2);
+    return [x1 * s, y2 * s];
+  });
+  const xs = pts.map((p) => p[0]);
+  const ys = pts.map((p) => p[1]);
+  const fit = Math.min(fr.w / (Math.max(...xs) - Math.min(...xs)), fr.h / (Math.max(...ys) - Math.min(...ys)), 1);
+  const mx = (Math.max(...xs) + Math.min(...xs)) / 2;
+  const my = (Math.max(...ys) + Math.min(...ys)) / 2;
+  return pts.map(([x, y]) => [cx + (x - mx) * fit, cy + (y - my) * fit]) as [Pt, Pt, Pt, Pt];
 }
 
 /** Where the recording sits in a W × H frame: inside the padding, in proportion, centred. */

@@ -25,6 +25,14 @@ pub struct Opts {
     pub kept: Vec<Vec<f64>>,
     pub system: f32,
     pub mic: f32,
+    /// The narration recorded in the editor: clips placed on the video's time, and their volume.
+    #[serde(default)]
+    pub voices: Vec<VoiceClip>,
+    #[serde(default = "one")]
+    pub voice: f32,
+    /// The sound evened out to −14 LUFS (loudness.rs).
+    #[serde(default)]
+    pub loudness: bool,
     /// GIF: play again and again.
     #[serde(default = "yes")]
     pub r#loop: bool,
@@ -32,6 +40,22 @@ pub struct Opts {
 
 fn yes() -> bool {
     true
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+/// A narration clip: `voice-<n>.wav` in the recording's folder, starting at `at` seconds of the video.
+#[derive(Clone, Debug, Deserialize)]
+pub struct VoiceClip {
+    pub file: String,
+    pub at: f64,
+}
+
+/// A narration file's name as the editor makes them (nothing else is read).
+pub fn voice_name_ok(name: &str) -> bool {
+    name.strip_prefix("voice-").and_then(|r| r.strip_suffix(".wav")).is_some_and(|d| !d.is_empty() && d.len() <= 20 && d.chars().all(|c| c.is_ascii_digit()))
 }
 
 impl Opts {
@@ -220,7 +244,7 @@ pub fn chunk(job: &str, bytes: &[u8], ts_us: i64, key: bool) -> Result<(), Strin
         #[cfg(windows)]
         Kind::Mp4 { writer, frames, pcm, pcm_at } => {
             if writer.is_none() {
-                *pcm = mix(&j.dir, &j.opts.pieces(), j.opts.system, j.opts.mic);
+                *pcm = sound(&j.dir, &j.opts);
                 let w = crate::capture::mf::Writer::export(&j.out, j.opts.w, j.opts.h, j.opts.fps, Some(crate::capture::audio::RATE), Some(&parameter_sets(bytes)))?;
                 *writer = Some(w);
             }
@@ -329,7 +353,38 @@ pub fn read_wav(path: &Path) -> Vec<i16> {
 /// The export's sound: the kept pieces (start, end, speed) of the PC's sound and the microphone, each
 /// at its volume, a sped-up or slowed piece stretched with its pitch kept (stretch.rs), added and held
 /// inside 16 bits, 48 kHz stereo.
+#[cfg(test)]
 pub fn mix(dir: &Path, pieces: &[(f64, f64, f64)], system: f32, mic: f32) -> Vec<i16> {
+    to_i16(&mix_f32(dir, pieces, system, mic))
+}
+
+fn to_i16(x: &[f32]) -> Vec<i16> {
+    x.iter().map(|v| v.clamp(-32768.0, 32767.0) as i16).collect()
+}
+
+/// The export's whole sound: the pieces' mix, the narration on top at its places, evened out when asked.
+pub fn sound(dir: &Path, o: &Opts) -> Vec<i16> {
+    let rate = f64::from(crate::capture::audio::RATE);
+    let mut acc = mix_f32(dir, &o.pieces(), o.system, o.mic);
+    if o.voice > 0.0 {
+        for v in o.voices.iter().filter(|v| voice_name_ok(&v.file)) {
+            let s = read_wav(&dir.join(&v.file));
+            let at = (v.at.max(0.0) * rate).round() as usize * 2;
+            for (k, x) in s.iter().enumerate() {
+                let Some(slot) = acc.get_mut(at + k) else { break };
+                *slot += f32::from(*x) * o.voice;
+            }
+        }
+    }
+    if o.loudness {
+        let db = crate::loudness::normalize(&mut acc);
+        log::info!("export: sound evened out by {db:+.1} dB");
+    }
+    to_i16(&acc)
+}
+
+/// [`mix`] before it is held inside 16 bits.
+fn mix_f32(dir: &Path, pieces: &[(f64, f64, f64)], system: f32, mic: f32) -> Vec<f32> {
     let rate = f64::from(crate::capture::audio::RATE);
     let tracks: Vec<(Vec<i16>, f32)> = [("system.wav", system), ("mic.wav", mic)].iter().filter(|(_, v)| *v > 0.0).map(|(f, v)| (read_wav(&dir.join(f)), *v)).filter(|(s, _)| !s.is_empty()).collect();
     let out_len = |a: f64, b: f64, r: f64| (((b - a).max(0.0) / r) * rate).round() as usize * 2;
@@ -349,7 +404,7 @@ pub fn mix(dir: &Path, pieces: &[(f64, f64, f64)], system: f32, mic: f32) -> Vec
             at += want;
         }
     }
-    acc.iter().map(|x| x.clamp(-32768.0, 32767.0) as i16).collect()
+    acc
 }
 
 // ---------------------------------------------------------------- GIF
@@ -423,6 +478,15 @@ mod tests {
         let fast = mix(&dir, &[(0.0, 1.0, 2.0)], 1.0, 0.0);
         assert_eq!(fast.len(), 24_000 * 2);
         assert!((i32::from(fast[10_000]) - 1000).abs() <= 2, "{}", fast[10_000]);
+        // the narration on top at 0.5 s of the video; nothing but voice-<n>.wav is read
+        let mut w = crate::capture::audio::Wav::create(&dir.join("voice-1.wav"), 2, 48_000).unwrap();
+        w.write(&vec![2000.0 / 32767.0; 9_600]).unwrap();
+        w.finish().unwrap();
+        let o: Opts = serde_json::from_value(serde_json::json!({"format": "mp4", "w": 2, "h": 2, "fps": 30, "name": "t", "kept": [[0.0, 1.0]], "system": 1.0, "mic": 0.0, "voices": [{"file": "voice-1.wav", "at": 0.5}, {"file": "../system.wav", "at": 0.0}]})).unwrap();
+        let s = sound(&dir, &o);
+        assert_eq!(s.len(), 96_000);
+        assert!((i32::from(s[0]) - 1000).abs() <= 2 && (i32::from(s[48_000 + 10]) - 3000).abs() <= 3, "{} {}", s[0], s[48_010]);
+        assert!(voice_name_ok("voice-17.wav") && !voice_name_ok("voice-.wav") && !voice_name_ok("voice-1.wav.exe"));
         assert!(read_wav(&dir.join("none.wav")).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -434,7 +498,8 @@ mod tests {
         let rec = dir.join("rec");
         std::fs::create_dir_all(&rec).unwrap();
         std::fs::write(rec.join("meta.json"), "{}").unwrap();
-        let o = Opts { format: "gif".into(), w: 32, h: 16, fps: 15, name: "t".into(), kept: vec![vec![0.0, 1.0]], system: 1.0, mic: 1.0, r#loop: true };
+        let o =
+            Opts { format: "gif".into(), w: 32, h: 16, fps: 15, name: "t".into(), kept: vec![vec![0.0, 1.0]], system: 1.0, mic: 1.0, voices: Vec::new(), voice: 1.0, loudness: false, r#loop: true };
         let s = begin(&rec, &dir, o).unwrap();
         for i in 0..3u8 {
             gif_frame(&s.job, vec![i * 80; 32 * 16 * 4]).unwrap();

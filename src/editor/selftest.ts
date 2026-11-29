@@ -18,18 +18,18 @@ export async function run(what: string, id: string | null): Promise<void> {
       report.zooms = o.ctx.project.zooms.length;
       report.cursorShapes = o.ctx.cells.size;
       await prepare(r, o);
-      for (const choice of [{ format: "mp4", height: 1080, fps: 60 }, { format: "gif", height: 360, fps: 15 }] as const) {
+      for (const choice of [{ format: "mp4", height: 1080, fps: 60, loudness: true }, { format: "gif", height: 360, fps: 15, loudness: false }] as const) {
         report[choice.format] = await runExport(r, o.ctx, o.info.id, choice, () => undefined, () => false);
       }
       // with a cut in the middle and another look
       o.ctx.project.cuts = [{ id: 1, t0: 1, t1: 2 }];
       o.ctx.project.look.aspect = "1:1";
-      report.cut = await runExport(r, o.ctx, o.info.id, { format: "mp4", height: 720, fps: 30 }, () => undefined, () => false);
+      report.cut = await runExport(r, o.ctx, o.info.id, { format: "mp4", height: 720, fps: 30, loudness: false }, () => undefined, () => false);
       // cropped to a 16:9 piece, in its own proportion: 1280 × 720
       o.ctx.project.cuts = [];
       o.ctx.project.look.aspect = "auto";
       o.ctx.project.crop = { x: 100, y: 50, w: 640, h: 360 };
-      report.crop = await runExport(r, o.ctx, o.info.id, { format: "mp4", height: 720, fps: 60 }, () => undefined, () => false);
+      report.crop = await runExport(r, o.ctx, o.info.id, { format: "mp4", height: 720, fps: 60, loudness: false }, () => undefined, () => false);
       // a second at 2× and three notes over the whole picture, the camera in its corner when there is one
       o.ctx.project.crop = null;
       o.ctx.project.speeds = [{ id: 1, t0: 1, t1: 3, rate: 2 }];
@@ -39,7 +39,9 @@ export async function run(what: string, id: string | null): Promise<void> {
         { id: 2, t0: 0.2, t1: 3.5, kind: "arrow", x: m.w * 0.2, y: m.h * 0.8, x2: m.w * 0.45, y2: m.h * 0.55, text: "", color: "apricot", size: Math.round(m.h * 0.05) },
         { id: 3, t0: 0.2, t1: 3.5, kind: "box", x: m.w * 0.6, y: m.h * 0.5, x2: m.w * 0.9, y2: m.h * 0.85, text: "", color: "red", size: Math.round(m.h * 0.05) },
       ];
-      report.fx = await runExport(r, o.ctx, o.info.id, { format: "mp4", height: 720, fps: 30 }, () => undefined, () => false);
+      // and the frame turned in 3D, the sound evened out
+      o.ctx.project.look.tilt = 0.5;
+      report.fx = await runExport(r, o.ctx, o.info.id, { format: "mp4", height: 720, fps: 30, loudness: true }, () => undefined, () => false);
     } catch (e) {
       report.error = String(e instanceof Error ? `${e.name}: ${e.message}` : e);
     }

@@ -3,7 +3,7 @@
  * sits, what the camera sees, the cursor and the click rings. The preview and the export both build
  * their frames here.
  */
-import { areaOf, bounce, camera, frameRect, idleFade, NOTE_COLORS, noteAlpha, pathAt, rateAt, shapeAt, type CursorLog, type Meta, type Note, type Project } from "./model.ts";
+import { apply3, areaOf, bounce, camera, frameRect, idleFade, invert3, NOTE_COLORS, noteAlpha, pathAt, rateAt, shapeAt, squareToQuad, tiltQuad, type CursorLog, type Meta, type Note, type Project } from "./model.ts";
 import type { Scene, Sprite } from "./render.ts";
 
 /** A cursor shape's place in the atlas and its size and hot spot (recording px). */
@@ -35,7 +35,8 @@ function sizeOf(src: CanvasImageSource): [number, number] {
 }
 
 /** A note on the 2D layer: `map` takes recording px to frame px, `k` frame px per recording px. */
-function drawNote(g: OffscreenCanvasRenderingContext2D, n: Note, alpha: number, map: (x: number, y: number) => [number, number], k: number, unit: number): void {
+function drawNote(g: OffscreenCanvasRenderingContext2D, n: Note, alpha: number, map: (x: number, y: number) => [number, number], kAt: (x: number, y: number) => number, unit: number): void {
+  const k = kAt(n.x, n.y);
   const col = NOTE_COLORS[n.color];
   g.save();
   g.globalAlpha = alpha;
@@ -147,9 +148,18 @@ export function sceneAt(t: number, W: number, H: number, c: Ctx, fps = 60): Scen
     }
     steps = Math.max(1, Math.min(16, Math.ceil(most / 1.5)));
   }
-  // recording px → frame px
-  const k = fr.w / vw;
-  const map = (x: number, y: number): [number, number] => [fr.x + (x - vx) * k, fr.y + (y - vy) * k];
+  // recording px → frame px → the screen, through the 3D tilt (plain when there is none)
+  const k0 = fr.w / vw;
+  const quad = tiltQuad(fr, look.tilt);
+  const hm = squareToQuad(quad);
+  const map = (x: number, y: number): [number, number] => apply3(hm, ((x - vx) * k0) / fr.w, ((y - vy) * k0) / fr.h);
+  // screen px per recording px at a point (smaller where the tilted frame goes away)
+  const kAt = (x: number, y: number): number => {
+    const [ax, ay] = map(x, y);
+    const [bx, by] = map(x + 8, y);
+    const [cx2, cy2] = map(x, y + 8);
+    return Math.sqrt(Math.abs((bx - ax) * (cy2 - ay) - (by - ay) * (cx2 - ax))) / 8;
+  };
   const inView = (x: number, y: number): boolean => x >= vx && x <= vx + vw && y >= vy && y <= vy + vh;
   const sprites: Sprite[] = [];
   const ms = t * 1000;
@@ -158,7 +168,7 @@ export function sceneAt(t: number, W: number, H: number, c: Ctx, fps = 60): Scen
       const age = ms - cl[0];
       if (age < 0 || age > RING_MS || cl[3] > 1 || !inView(cl[1], cl[2])) continue;
       const q = age / RING_MS;
-      const r = RING * k * (0.5 + 0.5 * q) * Math.max(0.7, look.cursorSize / 1.4);
+      const r = RING * kAt(cl[1], cl[2]) * (0.5 + 0.5 * q) * Math.max(0.7, look.cursorSize / 1.4);
       const [x, y] = map(cl[1], cl[2]);
       sprites.push({ x: x - r, y: y - r, w: 2 * r, h: 2 * r, alpha: 1 - q, ring: true });
     }
@@ -177,6 +187,7 @@ export function sceneAt(t: number, W: number, H: number, c: Ctx, fps = 60): Scen
       // a click wakes a hidden cursor
       if (alpha < 1 && log.clicks.some((cl) => ms - cl[0] >= 0 && ms - cl[0] < 1500)) alpha = 1;
       const [x, y] = map(at[0], at[1]);
+      const k = kAt(at[0], at[1]);
       const w = cell.w * k * s;
       const h = cell.h * k * s;
       if (alpha > 0.01) sprites.push({ x: x - cell.hx * k * s, y: y - cell.hy * k * s, w, h, uv: cell.uv, alpha });
@@ -192,9 +203,13 @@ export function sceneAt(t: number, W: number, H: number, c: Ctx, fps = 60): Scen
           if (notes.length) {
             g.save();
             g.beginPath();
-            g.roundRect(fr.x, fr.y, fr.w, fr.h, fr.r);
+            if (look.tilt > 0.001) {
+              g.moveTo(...quad[0]);
+              for (const p of quad.slice(1)) g.lineTo(...p);
+              g.closePath();
+            } else g.roundRect(fr.x, fr.y, fr.w, fr.h, fr.r);
             g.clip();
-            for (const [n, a] of notes) drawNote(g, n, a, map, k, unit);
+            for (const [n, a] of notes) drawNote(g, n, a, map, kAt, unit);
             g.restore();
           }
           if (camSrc) {
@@ -237,6 +252,7 @@ export function sceneAt(t: number, W: number, H: number, c: Ctx, fps = 60): Scen
     W,
     H,
     layer,
+    hinv: invert3(hm),
     frame: fr,
     shadow: look.shadow,
     crop: view,

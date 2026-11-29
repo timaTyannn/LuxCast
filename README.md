@@ -30,10 +30,13 @@ makes no network requests.
   centre or following the cursor, with motion blur while the camera moves; pieces cut out; pieces played
   faster or slower (0.25× to 4×, the voice keeps its pitch); notes on the picture (a caption, an arrow,
   a box) that stay on what they point at when the camera zooms; your webcam recorded beside the screen
-  and shown in a corner, round or square; 16:9, 9:16, 1:1, 4:3 or as recorded. Every change is saved by itself, and the look becomes the one new recordings start with.
+  and shown in a corner, round or square; your voice recorded over the video in the editor; the frame
+  turned in 3D; looks saved under a name (and four that come with it); 16:9, 9:16, 1:1, 4:3 or as
+  recorded. Every change is saved by itself, and the look becomes the one new recordings start with.
 - **Export.** MP4 (H.264 and AAC; 720p, 1080p, 1440p or the recording's own size; 30 or 60 frames a
   second) or GIF (360p to 720p, 10 to 24 frames a second), faster than real time on the video card.
-  The preview and the export use the same drawing, so the file is what you saw.
+  The preview and the export use the same drawing, so the file is what you saw. The sound can be evened
+  out to −14 LUFS (as YouTube plays), its peaks kept under −1 dBFS.
 - **Recordings** are listed in the window: open, rename, show in Explorer, delete (into the Recycle Bin;
   exported videos stay).
 - **Programs:** the keys work everywhere, everywhere but the programs you list, or only in them. While
