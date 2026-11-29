@@ -39,6 +39,8 @@
     "allow-stt-run",
     "allow-stt-install",
     "allow-editor-settings",
-    "allow-copy-file"
+    "allow-copy-file",
+    "allow-audio-levels",
+    "allow-clean-audio"
   ]
 }

@@ -33,6 +33,9 @@ pub struct Opts {
     /// The sound evened out to −14 LUFS (loudness.rs).
     #[serde(default)]
     pub loudness: bool,
+    /// The microphone and the narration from their cleaned files (denoise.rs), where they are.
+    #[serde(default)]
+    pub clean: bool,
     /// Subtitles (SubRip text) to write beside the video, `<name>.srt`.
     #[serde(default)]
     pub srt: Option<String>,
@@ -368,7 +371,15 @@ pub fn read_wav(path: &Path) -> Vec<i16> {
 /// inside 16 bits, 48 kHz stereo.
 #[cfg(test)]
 pub fn mix(dir: &Path, pieces: &[(f64, f64, f64)], system: f32, mic: f32) -> Vec<i16> {
-    to_i16(&mix_f32(dir, pieces, system, mic))
+    to_i16(&mix_f32(dir, pieces, system, mic, false))
+}
+
+/// A sound's file, or its cleaned one when asked for and there.
+fn cleaned(dir: &Path, file: &str, clean: bool) -> String {
+    match crate::denoise::clean_name(file) {
+        Some(c) if clean && dir.join(&c).is_file() => c,
+        _ => file.to_owned(),
+    }
 }
 
 fn to_i16(x: &[f32]) -> Vec<i16> {
@@ -381,11 +392,11 @@ pub fn sound(dir: &Path, o: &Opts) -> Vec<i16> {
     // the intro's silence first, the recording's sound, the outro's silence
     let lead = (o.lead.clamp(0.0, 30.0) * rate).round() as usize * 2;
     let mut acc = vec![0f32; lead];
-    acc.extend(mix_f32(dir, &o.pieces(), o.system, o.mic));
+    acc.extend(mix_f32(dir, &o.pieces(), o.system, o.mic, o.clean));
     acc.extend(std::iter::repeat_n(0f32, (o.trail.clamp(0.0, 30.0) * rate).round() as usize * 2));
     if o.voice > 0.0 {
         for v in o.voices.iter().filter(|v| voice_name_ok(&v.file)) {
-            let s = read_wav(&dir.join(&v.file));
+            let s = read_wav(&dir.join(cleaned(dir, &v.file, o.clean)));
             let at = lead + (v.at.max(0.0) * rate).round() as usize * 2;
             for (k, x) in s.iter().enumerate() {
                 let Some(slot) = acc.get_mut(at + k) else { break };
@@ -401,9 +412,10 @@ pub fn sound(dir: &Path, o: &Opts) -> Vec<i16> {
 }
 
 /// [`mix`] before it is held inside 16 bits.
-fn mix_f32(dir: &Path, pieces: &[(f64, f64, f64)], system: f32, mic: f32) -> Vec<f32> {
+fn mix_f32(dir: &Path, pieces: &[(f64, f64, f64)], system: f32, mic: f32, clean: bool) -> Vec<f32> {
     let rate = f64::from(crate::capture::audio::RATE);
-    let tracks: Vec<(Vec<i16>, f32)> = [("system.wav", system), ("mic.wav", mic)].iter().filter(|(_, v)| *v > 0.0).map(|(f, v)| (read_wav(&dir.join(f)), *v)).filter(|(s, _)| !s.is_empty()).collect();
+    let tracks: Vec<(Vec<i16>, f32)> =
+        [("system.wav", system), ("mic.wav", mic)].iter().filter(|(_, v)| *v > 0.0).map(|(f, v)| (read_wav(&dir.join(cleaned(dir, f, clean))), *v)).filter(|(s, _)| !s.is_empty()).collect();
     let out_len = |a: f64, b: f64, r: f64| (((b - a).max(0.0) / r) * rate).round() as usize * 2;
     let total: usize = pieces.iter().map(|&(a, b, r)| out_len(a, b, r)).sum();
     let mut acc = vec![0f32; total];
@@ -534,6 +546,7 @@ mod tests {
             voice: 1.0,
             loudness: false,
             srt: None,
+            clean: false,
             lead: 0.0,
             trail: 0.0,
             r#loop: true,

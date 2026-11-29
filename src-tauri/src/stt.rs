@@ -120,6 +120,16 @@ pub fn sound_16k(dir: &Path, voices: &[(String, f64)]) -> Vec<f32> {
         .collect()
 }
 
+/// The loudness of 16 kHz mono sound every 50 ms, dBFS (−100 for silence).
+pub fn levels(x: &[f32]) -> Vec<f32> {
+    x.chunks(800)
+        .map(|c| {
+            let ms = c.iter().map(|v| v * v).sum::<f32>() / c.len().max(1) as f32;
+            if ms <= 1e-10 { -100.0 } else { (10.0 * ms.log10()).max(-100.0) }
+        })
+        .collect()
+}
+
 /// A 16 kHz mono 16-bit WAV of `x`.
 pub fn wav_16k(x: &[f32]) -> Vec<u8> {
     let data = x.len() * 2;
@@ -331,6 +341,16 @@ mod tests {
         assert!(api_error(401, br#"{"error":{"message":"Incorrect API key"}}"#).contains("Incorrect API key"));
         let page = br#"[{"assets":[]},{"assets":[{"name":"whisper-bin-Win32.zip","browser_download_url":"u1"},{"name":"whisper-bin-x64.zip","browser_download_url":"u2"}]}]"#;
         assert_eq!(zip_url(page).as_deref(), Some("u2"));
+    }
+
+    #[test]
+    fn levels_every_50_ms() {
+        let mut x = vec![0.0f32; 1600];
+        x.extend(vec![0.5f32; 800]);
+        let l = levels(&x);
+        assert_eq!(l.len(), 3);
+        assert_eq!(l[0], -100.0);
+        assert!((l[2] - 20.0 * 0.5f32.log10()).abs() < 0.01, "{}", l[2]);
     }
 
     #[test]

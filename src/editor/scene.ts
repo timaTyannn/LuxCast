@@ -312,6 +312,10 @@ export function sceneAt(t: number, W: number, H: number, c: Ctx, fps = 60): Scen
       const k = kAt(at[0], at[1]);
       const w = cell.w * k * s;
       const h = cell.h * k * s;
+      if (look.cursorHalo && alpha > 0.01) {
+        const hr = 34 * k * Math.max(0.8, s / 1.4);
+        sprites.push({ x: x - hr, y: y - hr, w: 2 * hr, h: 2 * hr, alpha, halo: true });
+      }
       if (alpha > 0.01) sprites.push({ x: x - cell.hx * k * s, y: y - cell.hy * k * s, w, h, uv: cell.uv, alpha });
     }
   }
@@ -326,9 +330,28 @@ export function sceneAt(t: number, W: number, H: number, c: Ctx, fps = 60): Scen
   const unit = H / 1080;
   const subs = look.subShow ? p.subtitles.filter((s) => t >= s.t0 && t < s.t1 && s.text.trim()) : [];
   const key = look.keysShow ? keyAt(log, ms) : null;
+  // the spotlight: where the cursor is (none when it is hidden or out of the view)
+  const spotAt = look.spotlight > 0.01 && log.moves.length ? pathAt(c.path, ms) : null;
+  const spot = spotAt && inView(spotAt[0], spotAt[1]) ? { p: map(spotAt[0], spotAt[1]), r: 170 * kAt(spotAt[0], spotAt[1]) } : null;
   const layer =
-    notes.length || camSrc || subs.length || key
+    notes.length || camSrc || subs.length || key || spot
       ? (g: OffscreenCanvasRenderingContext2D): void => {
+          if (spot) {
+            // the frame darkened, a soft round hole where the cursor is
+            g.save();
+            g.beginPath();
+            g.roundRect(fr.x, fr.y, fr.w, fr.h, fr.r);
+            g.clip();
+            g.fillStyle = `rgba(0, 0, 0, ${0.62 * look.spotlight})`;
+            g.fillRect(fr.x, fr.y, fr.w, fr.h);
+            g.globalCompositeOperation = "destination-out";
+            const grad = g.createRadialGradient(spot.p[0], spot.p[1], spot.r * 0.55, spot.p[0], spot.p[1], spot.r);
+            grad.addColorStop(0, "rgba(0, 0, 0, 1)");
+            grad.addColorStop(1, "rgba(0, 0, 0, 0)");
+            g.fillStyle = grad;
+            g.fillRect(spot.p[0] - spot.r, spot.p[1] - spot.r, 2 * spot.r, 2 * spot.r);
+            g.restore();
+          }
           if (notes.length) {
             g.save();
             g.beginPath();

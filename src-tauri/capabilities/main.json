@@ -31,6 +31,7 @@
     "allow-library-rename",
     "allow-library-delete",
     "allow-library-reveal",
+    "allow-library-import",
     "allow-editor-open",
     "allow-stt-status",
     "allow-stt-key",

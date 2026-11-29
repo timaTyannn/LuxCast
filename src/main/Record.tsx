@@ -150,8 +150,21 @@ export function RecordTab(props: {
           LuxCast <span className="font-normal text-ash">{t("subtitle")}</span>
         </h1>
         <p className="mt-1.5 mb-4 max-w-[620px] text-[13px] leading-[19px] text-ash [text-wrap:balance]">{t("lead")}</p>
-        <div className="mb-3 flex h-8 flex-none items-center border-b border-l1">
+        <div className="mb-3 flex h-8 flex-none items-center justify-between border-b border-l1">
           <Label className="m-0">{t("recordings")}</Label>
+          <LinkButton
+            onClick={() =>
+              void call<string | null>("library_import")
+                .then((id) => {
+                  if (!id) return;
+                  reload();
+                  void call("editor_open", { id });
+                })
+                .catch((e) => setError(String(e)))
+            }
+          >
+            {t("importVideo")}
+          </LinkButton>
         </div>
         {items.length ? (
           <div className="grid min-h-0 grid-cols-3 content-start gap-4 overflow-y-auto pr-1 pb-2 [scrollbar-gutter:stable]">

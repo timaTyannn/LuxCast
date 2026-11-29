@@ -14,12 +14,14 @@ mod backgrounds;
 mod capture;
 mod clip;
 mod demux;
+mod denoise;
 mod diag;
 mod editor;
 mod export;
 mod faststart;
 mod hotkeys;
 mod i18n;
+mod import;
 mod library;
 mod loudness;
 mod monitors;
@@ -107,6 +109,7 @@ fn main() {
             library_rename,
             library_delete,
             library_reveal,
+            library_import,
             editor_open,
             editor_info,
             editor_save,
@@ -125,6 +128,8 @@ fn main() {
             stt_run,
             editor_settings,
             copy_file,
+            audio_levels,
+            clean_audio,
             export_track,
             export_samples,
             export_begin,
@@ -610,6 +615,29 @@ async fn bg_add(app: AppHandle, window: WebviewWindow) -> Result<Option<String>,
     }
 }
 
+/// «Open a video»: an MP4 picked becomes a recording (import.rs); its id, or none when cancelled.
+#[tauri::command]
+async fn library_import(app: AppHandle, window: WebviewWindow) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        let owner = owner_hwnd(&window);
+        let filter = vec![(i18n::t("Видео MP4", "MP4 videos").to_owned(), "*.mp4;*.m4v;*.mov".to_owned())];
+        let start = win::Known::Videos.path();
+        let picked = on_main(&app, move || win::pick_files(owner.map(|h| windows::Win32::Foundation::HWND(h as *mut _)), start.as_deref(), &filter, false)).await??;
+        let Some(file) = picked.into_iter().next() else {
+            return Ok(None);
+        };
+        let id = tauri::async_runtime::spawn_blocking(move || import::import(Path::new(&file))).await.map_err(|e| e.to_string())??;
+        let _ = app.emit(EVENT_LIBRARY, ());
+        Ok(Some(id))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, window);
+        Err("Windows only".into())
+    }
+}
+
 /// «Desktop» among the backgrounds: the wallpaper now joins the library; its name.
 #[tauri::command]
 async fn bg_desktop() -> Result<String, String> {
@@ -768,6 +796,22 @@ async fn stt_run(app: AppHandle, id: String, voices: Vec<(String, f64)>) -> Resu
     let segs = r??;
     log::info!("stt: {} lines", segs.len());
     Ok(segs)
+}
+
+/// «Find pauses»: the recording's loudness (PC, microphone, narration) every 50 ms, dBFS.
+#[tauri::command]
+async fn audio_levels(id: String, voices: Vec<(String, f64)>) -> Result<Vec<f32>, String> {
+    let dir = library::dir_of(&paths::recordings_dir(), &id).filter(|d| d.is_dir()).ok_or("no recording")?;
+    tauri::async_runtime::spawn_blocking(move || stt::levels(&stt::sound_16k(&dir, &voices))).await.map_err(|e| e.to_string())
+}
+
+/// «Clean the sound»: `files` (the microphone, the narration) denoised into `<name>.clean.wav`; their names.
+#[tauri::command]
+async fn clean_audio(id: String, files: Vec<String>) -> Result<Vec<String>, String> {
+    let dir = library::dir_of(&paths::recordings_dir(), &id).filter(|d| d.is_dir()).ok_or("no recording")?;
+    tauri::async_runtime::spawn_blocking(move || files.iter().filter(|f| dir.join(f).is_file()).map(|f| denoise::clean_file(&dir, f)).collect::<Result<Vec<_>, _>>())
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// «Copy»: the exported file on the clipboard, to paste into a chat.

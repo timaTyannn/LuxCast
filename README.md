@@ -25,14 +25,16 @@ makes no network requests.
   sound and cursor run on one clock: they stay together, pauses included.
 - **The editor.** A background (a mesh or plain gradient, a colour, your own picture or your desktop's
   wallpaper), padding, corner radius and shadow; the frame cropped to the part that matters; the cursor's
-  size and smoothing, click rings, a bounce on click, hiding it when it stands still; auto-zoom on clicks
+  size and smoothing, click rings, a bounce on click, hiding it when it stands still, a soft halo under
+  it or a spotlight that dims the rest of the picture; auto-zoom on clicks
   (made once, «Auto-zoom again» redoes it) and your own zooms on the timeline, each with its depth, its
   centre or following the cursor, with motion blur while the camera moves; pieces cut out; pieces played
   faster or slower (0.25× to 4×, the voice keeps its pitch); notes on the picture (a caption, an arrow,
   a box) that stay on what they point at when the camera zooms; your webcam recorded beside the screen
   and shown in a corner, round or square; your voice recorded over the video in the editor; the frame
   turned in 3D; looks saved under a name (and four that come with it); subtitles from speech, corrected
-  in place, drawn into the video and saved as .srt; 16:9, 9:16, 1:1, 4:3 or as recorded.
+  in place, drawn into the video and saved as .srt; 16:9, 9:16, 1:1, 4:3 or as recorded. Every change
+  is saved by itself, and the look becomes the one new recordings start with.
 - **For how-to videos.** Shortcuts shown on screen as keycaps (only shortcuts and keys that type
   nothing are logged, never plain typing), parts of the screen hidden under a mosaic for their time,
   a title card at the start and at the end, a timeline that zooms (Ctrl + wheel), and the finished
@@ -40,7 +42,14 @@ makes no network requests.
 - **Subtitles, your way.** Locally with whisper.cpp (its program and a model are downloaded once, on
   your click, from GitHub and Hugging Face; nothing leaves the PC), or with your own key for OpenAI,
   Groq or any service with OpenAI's speech-to-text address (a server of your own too). Keys are kept
-  by Windows' Credential Manager, never in the settings file. Every change is saved by itself, and the look becomes the one new recordings start with.
+  by Windows' Credential Manager, never in the settings file.
+- **Less to cut by hand.** «Find pauses» lists the stretches where it is quiet and nothing happens (no
+  clicks, no keys, the cursor stands still), to cut them all or play them 4× faster. «Remove noise»
+  takes a fan, a hum or the room off the microphone and the narration and cuts the rumble under 80 Hz;
+  the cleaned copy sits beside the original, which is never changed.
+- **Videos from elsewhere.** «Open a video…» brings in an MP4 (or MOV, M4V) made by another program:
+  background, frame, zooms, cuts, speed, notes, subtitles and export work on it as on a recording;
+  there is no cursor log, so the drawn cursor and auto-zoom stay off.
 - **Export.** MP4 (H.264 and AAC; 720p, 1080p, 1440p or the recording's own size; 30 or 60 frames a
   second) or GIF (360p to 720p, 10 to 24 frames a second), faster than real time on the video card.
   The preview and the export use the same drawing, so the file is what you saw. The sound can be evened
@@ -143,7 +152,8 @@ main screen, the whole screen and the taskbar for real into a temporary folder (
 `LUXCAST_CAPTURE=dxgi`, through Desktop Duplication).
 
 `LuxCast.exe --selftest gpu` checks WebGPU and WebCodecs in the real WebView2, and
-`--selftest record 4` then `--selftest export <id>` record and export for real; all in a hidden window,
+`--selftest record 4` then `--selftest export <id>` record and export for real, `--selftest import
+<file.mp4>` brings a video in; all in a hidden window,
 with `LUXCAST_HOME` pointing at a folder of their own.
 
 ## How it is put together
@@ -156,6 +166,8 @@ with `LUXCAST_HOME` pointing at a folder of their own.
 | `src-tauri/src/export.rs`, `demux.rs`, `faststart.rs` | the export's shell half: reading the recording, writing MP4 and GIF |
 | `src/main/` | the window (React) |
 | `src/overlay/` | the picker and the plaque |
+| `src-tauri/src/stt.rs`, `denoise.rs`, `loudness.rs`, `stretch.rs` | speech to text, noise removal, −14 LUFS, speed with the pitch kept |
+| `src-tauri/src/import.rs` | «Open a video»: an MP4 made into a recording |
 | `src/editor/` | the editor: `model.ts` (project, auto-zoom, camera, cursor), `render.ts` (WebGPU), `exporter.ts` |
 
 ## Credits

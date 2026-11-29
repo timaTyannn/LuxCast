@@ -15,7 +15,7 @@ import { setLang, t, size as fmtSize } from "../common/i18n.ts";
 import { svg } from "../common/icons.ts";
 import { runExport, type Choice } from "./exporter.ts";
 import { background, bgUrl, call as invoke, COLORS, demo, fileUrl, GRADIENTS, MESHES, meshCss, open, prepare, type Opened } from "./load.ts";
-import { areaOf, BUILTIN_PRESETS, camera, cropOf, lookOf, cutAt, keptRanges, NOTE_COLORS, normalizeCuts, normalizeSpeeds, outDuration, outSize, pathAt, planZooms, rateAt, smoothPath, SPEEDS, styleOf, toRecording, toVideo, ZOOM_DEPTHS, type Area, type Aspect, type Cut, type Note, type NoteColor, type NoteKind, type Project, type Speed, type Voice, type Zoom } from "./model.ts";
+import { areaOf, BUILTIN_PRESETS, camera, cropOf, findPauses, lookOf, cutAt, keptRanges, NOTE_COLORS, normalizeCuts, normalizeSpeeds, outDuration, outSize, pathAt, planZooms, rateAt, smoothPath, SPEEDS, styleOf, toRecording, toVideo, ZOOM_DEPTHS, type Area, type Aspect, type Cut, type Note, type NoteColor, type NoteKind, type Project, type Speed, type Voice, type Zoom } from "./model.ts";
 import { Renderer } from "./render.ts";
 import { cardScene, sceneAt } from "./scene.ts";
 
@@ -190,6 +190,7 @@ async function load(id: string | null): Promise<void> {
   redoStack.length = 0;
   sel = null;
   cropDraft = null;
+  pauses = null;
   cropUi.className = "ed-crop";
   cropUi.innerHTML = "";
   closePop();
@@ -198,7 +199,7 @@ async function load(id: string | null): Promise<void> {
   video.src = fileUrl(rid, "screen.mp4");
   for (const k of ["system", "mic"] as const) {
     sounds[k]?.pause();
-    sounds[k] = o.info.meta[k === "system" ? "system_audio" : "mic"] ? new Audio(fileUrl(rid, `${k}.wav`)) : null;
+    sounds[k] = o.info.meta[k === "system" ? "system_audio" : "mic"] ? new Audio(fileUrl(rid, soundFile(`${k}.wav`))) : null;
     if (sounds[k]) sounds[k]!.crossOrigin = "anonymous";
   }
   setVolumes();
@@ -360,6 +361,70 @@ function buildHead(): void {
   head.append(left, right);
   head.setAttribute("data-tauri-drag-region", "");
   left.setAttribute("data-tauri-drag-region", "");
+}
+
+/** What «Find pauses» found, until applied or found again. */
+let pauses: Array<[number, number]> | null = null;
+
+/** The microphone's and the narration's players on their raw or cleaned files, as «Clean» says now. */
+function setCleanSources(): void {
+  if (!o) return;
+  const at = video.currentTime;
+  if (sounds.mic) {
+    sounds.mic.pause();
+    sounds.mic = new Audio(fileUrl(o.info.id, soundFile("mic.wav")));
+    sounds.mic.crossOrigin = "anonymous";
+    sounds.mic.currentTime = at;
+    setVolumes();
+  }
+  for (const a of voiceAudio.values()) a.pause();
+  voiceAudio.clear();
+  syncSounds(!video.paused, true);
+}
+
+/** The side panel's «Pauses»: the dead stretches found, cut out or played at 4× in one go. */
+function buildPauses(): void {
+  if (!o) return;
+  const pa = section(t("edPauses"));
+  const find = $("button", `ed-btn ${pauses ? "line" : "paper"}`, `${svg("timer", 13)}<span>${esc(t("edPausesFind"))}</span>`) as HTMLButtonElement;
+  find.type = "button";
+  find.addEventListener("click", () => {
+    if (!o) return;
+    find.disabled = true;
+    void invoke<number[]>("audio_levels", { id: o.info.id, voices: P().voices.map((v) => [v.file, v.t0]) })
+      .then((levels) => {
+        pauses = findPauses(levels ?? [], o!.ctx.log, dur, P().cuts);
+        if (!pauses.length) say(t("edPausesNone"));
+        buildSide();
+      })
+      .catch((e) => say(String(e), true))
+      .finally(() => (find.disabled = false));
+  });
+  pa.append(find, $("p", "ed-note", esc(t("edPausesLine"))));
+  if (!pauses?.length) return;
+  const total = pauses.reduce((s, [a, b]) => s + (b - a), 0);
+  pa.append($("p", "ed-note ed-strong", esc(t("edPausesFound", pauses.length, total.toFixed(1).replace(".", ",")))));
+  const row = $("div", "ed-pop-actions");
+  const apply = (how: "cut" | "speed"): void => {
+    if (!pauses) return;
+    snapshot();
+    const base = Date.now();
+    if (how === "cut") P().cuts = normalizeCuts([...P().cuts, ...pauses.map(([a, b], i) => ({ id: base + i, t0: a, t1: b }))], dur);
+    else P().speeds = normalizeSpeeds([...P().speeds, ...pauses.map(([a, b], i) => ({ id: base + i, t0: a, t1: b, rate: 4 }))], dur);
+    say(t(how === "cut" ? "edPausesCut" : "edPausesSped", pauses.length));
+    pauses = null;
+    buildSide();
+    buildTimeline();
+    commit();
+  };
+  const cut = $("button", "ed-btn line", `${svg("cut", 13)}<span>${esc(t("edPausesDoCut"))}</span>`) as HTMLButtonElement;
+  cut.type = "button";
+  cut.addEventListener("click", () => apply("cut"));
+  const fast = $("button", "ed-btn line", `${svg("timer", 13)}<span>${esc(t("edPausesDoSpeed"))}</span>`) as HTMLButtonElement;
+  fast.type = "button";
+  fast.addEventListener("click", () => apply("speed"));
+  row.append(cut, fast);
+  pa.append(row);
 }
 
 /** The side panel's «Title cards»: one at the start, one at the end; their words and length; shown on the preview. */
@@ -626,6 +691,7 @@ function endCrop(keep: boolean): void {
   if (!o || !cropDraft) return;
   const next = cropOf(cropDraft, o.info.meta);
   cropDraft = null;
+  pauses = null;
   cropUi.className = "ed-crop";
   cropUi.innerHTML = "";
   if (keep && JSON.stringify(next) !== JSON.stringify(P().crop)) {
@@ -851,16 +917,22 @@ function play(): void {
   });
 }
 
+/** A sound's file for the preview: its cleaned one when «Clean the sound» is on (system.wav never). */
+function soundFile(file: string): string {
+  return o && P().clean && (file === "mic.wav" || /^voice-\d+\.wav$/.test(file)) ? file.replace(".wav", ".clean.wav") : file;
+}
+
 /** The narration clips at the playhead: each plays at its own pace from its place in the video. */
 function syncVoices(playing: boolean): void {
   if (!o) return;
   const vt = toVideo(video.currentTime, P().cuts, dur, P().speeds);
   for (const v of P().voices) {
-    let a = voiceAudio.get(v.file);
+    const file = soundFile(v.file);
+    let a = voiceAudio.get(file);
     if (!a) {
-      a = new Audio(fileUrl(o.info.id, v.file));
+      a = new Audio(fileUrl(o.info.id, file));
       a.crossOrigin = "anonymous";
-      voiceAudio.set(v.file, a);
+      voiceAudio.set(file, a);
     }
     a.volume = Math.min(1, P().volume.voice);
     const local = vt - toVideo(v.t0, P().cuts, dur, P().speeds);
@@ -1175,6 +1247,8 @@ function buildSide(): void {
   toggle(cu, t("edClickRing"), () => look().clickRing, (v) => (look().clickRing = v));
   toggle(cu, t("edClickBounce"), () => look().clickBounce, (v) => (look().clickBounce = v));
   toggle(cu, t("edCursorHide"), () => look().cursorHide, (v) => (look().cursorHide = v));
+  toggle(cu, t("edCursorHalo"), () => look().cursorHalo, (v) => (look().cursorHalo = v));
+  slider(cu, t("edSpotlight"), 0, 1, () => look().spotlight, (v) => (look().spotlight = v), pct, { off: noCursor });
   toggle(cu, t("edKeysShow"), () => look().keysShow, (v) => (look().keysShow = v));
   if (!o.ctx.log.keys?.length) cu.append($("p", "ed-note", esc(t("edKeysNone"))));
   // the zoom
@@ -1239,6 +1313,26 @@ function buildSide(): void {
     pct,
     { off: !P().voices.length, look: false },
   );
+  // the microphone and the narration denoised (made once into .clean.wav files beside them)
+  const cleanable = (): string[] => [...(o!.info.meta.mic ? ["mic.wav"] : []), ...P().voices.map((v) => v.file)];
+  toggle(so, t("edClean"), () => P().clean, (v) => {
+    P().clean = v;
+  }, () => {
+    if (!P().clean) return setCleanSources();
+    say(t("edCleaning"));
+    void invoke<string[]>("clean_audio", { id: o!.info.id, files: cleanable() })
+      .then(() => {
+        setCleanSources();
+        say(t("edCleaned"));
+      })
+      .catch((e) => {
+        P().clean = false;
+        buildSide();
+        say(String(e), true);
+      });
+  });
+  if (!cleanable().length) so.append($("p", "ed-note", esc(t("edCleanNone"))));
+  buildPauses();
   buildSubs();
   buildCards();
   // the format
@@ -1336,6 +1430,7 @@ async function toggleVoice(): Promise<void> {
       snapshot();
       const v: Voice = { id: Date.now(), t0, t1: t0 + clip.dur_ms / 1000, file: clip.file };
       P().voices = [...P().voices, v].sort((a, b) => a.t0 - b.t0);
+      if (P().clean) await invoke("clean_audio", { id: o.info.id, files: [clip.file] }).catch(() => undefined);
       sel = { kind: "voice", id: v.id };
       buildTimeline();
       commit();

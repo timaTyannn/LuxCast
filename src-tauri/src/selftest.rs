@@ -211,6 +211,20 @@ pub fn run(what: String, id: Option<String>) {
         record(id.as_deref().and_then(|s| s.parse().ok()).unwrap_or(4.0));
         return;
     }
+    // `--selftest import <file>`: a video made into a recording, as «Open a video» does
+    #[cfg(windows)]
+    if what == "import" {
+        match crate::import::import(std::path::Path::new(&id.unwrap_or_default())) {
+            Ok(rid) => {
+                let dir = crate::paths::recordings_dir().join(&rid);
+                let meta = std::fs::read_to_string(dir.join("meta.json")).unwrap_or_default();
+                let files: Vec<String> = std::fs::read_dir(&dir).map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+                println!("{}", serde_json::json!({ "what": "import", "ok": true, "id": rid, "files": files, "meta": serde_json::from_str::<serde_json::Value>(&meta).unwrap_or_default() }));
+            }
+            Err(e) => println!("{}", serde_json::json!({ "what": "import", "ok": false, "error": e })),
+        }
+        return;
+    }
     // `--selftest stt-install [model]`: the local recognizer downloaded (as «Download» in the settings)
     #[cfg(windows)]
     if what == "stt-install" {

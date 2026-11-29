@@ -32,6 +32,8 @@ export interface Sprite {
   uv?: [number, number, number, number];
   alpha: number;
   ring?: boolean;
+  /** The cursor's halo (drawn by the shader). */
+  halo?: boolean;
 }
 
 export interface Scene {
@@ -207,6 +209,11 @@ struct Out {
   let t = textureSample(atlas, samp, o.uv);
   let r = length(o.local);
   let aa = max(fwidth(r), 0.001);
+  if (o.misc.y > 1.5) {
+    // the cursor's halo: a soft apricot disc, 38 % at its middle (premultiplied)
+    let a = (1.0 - smoothstep(0.35, 1.0, r)) * 0.38 * alpha;
+    return vec4f(vec3f(0.878, 0.616, 0.412) * a, a);
+  }
   if (o.misc.y > 0.5) {
     // a click ring: paper 18 % inside, a paper line at the edge (premultiplied)
     let fill = (1.0 - smoothstep(1.0 - aa, 1.0, r)) * 0.18;
@@ -410,7 +417,7 @@ export class Renderer {
     if (n) {
       const data = new Float32Array(n * 12);
       sc.sprites.slice(0, n).forEach((sp, i) => {
-        data.set([sp.x, sp.y, sp.w, sp.h, ...(sp.uv ?? [0, 0, 0, 0]), sp.alpha, sp.ring ? 1 : 0, 0, 0], i * 12);
+        data.set([sp.x, sp.y, sp.w, sp.h, ...(sp.uv ?? [0, 0, 0, 0]), sp.alpha, sp.halo ? 2 : sp.ring ? 1 : 0, 0, 0], i * 12);
       });
       d.queue.writeBuffer(this.inst, 0, data);
       const sg = d.createBindGroup({

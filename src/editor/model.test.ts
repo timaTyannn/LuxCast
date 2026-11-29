@@ -1,6 +1,6 @@
 /** The editor's model (`bun test`). */
 import { describe, expect, test } from "bun:test";
-import { apply3, areaOf, cardOf, keyAt, keyCaps, srtOf, bounce, invert3, squareToQuad, tiltQuad, camera, clampCam, cropOf, cutAt, noteAlpha, noteOf, normalizeSpeeds, pieces, rateAt, speedOf, DEFAULT_LOOK, followCentres, frameRect, idleFade, keptRanges, lookOf, mix, normalizeCuts, outDuration, outSize, panEase, pathAt, planZooms, projectOf, rampOf, shapeAt, smoothPath, spring, styleOf, toRecording, toVideo, zoomEase, type CursorLog, type Meta, type Zoom } from "./model.ts";
+import { apply3, areaOf, cardOf, findPauses, keyAt, keyCaps, srtOf, bounce, invert3, squareToQuad, tiltQuad, camera, clampCam, cropOf, cutAt, noteAlpha, noteOf, normalizeSpeeds, pieces, rateAt, speedOf, DEFAULT_LOOK, followCentres, frameRect, idleFade, keptRanges, lookOf, mix, normalizeCuts, outDuration, outSize, panEase, pathAt, planZooms, projectOf, rampOf, shapeAt, smoothPath, spring, styleOf, toRecording, toVideo, zoomEase, type CursorLog, type Meta, type Zoom } from "./model.ts";
 
 const meta: Meta = { id: "1", name: "Запись", created: 0, source: "area", w: 1920, h: 1080, fps: 60, duration_ms: 60_000, system_audio: true, mic: false };
 const log = (clicks: CursorLog["clicks"], moves: CursorLog["moves"] = []): CursorLog => ({ version: 1, w: 1920, h: 1080, moves, clicks, shapes: [[0, 0], [5000, -1], [6000, 1]], kinds: [] });
@@ -154,7 +154,7 @@ describe("the project", () => {
     const l = lookOf({ bg: "image:bg-1.png", padding: 5, aspect: "21:9", cursorShow: "yes" });
     expect([l.bg, l.padding, l.aspect, l.cursorShow]).toEqual(["image:bg-1.png", 0.2, "auto", true]);
     expect(lookOf({ bg: "image:../x" }).bg).toBe(DEFAULT_LOOK.bg);
-    expect(Object.keys(styleOf(DEFAULT_LOOK)).length).toBe(22);
+    expect(Object.keys(styleOf(DEFAULT_LOOK)).length).toBe(24);
   });
   test("a saved project is read back inside the recording", () => {
     const p = projectOf({ name: " Демо ", zooms: [{ id: 1, t0: 1, t1: 99, z: 9, cx: 5000, cy: 10, follow: 1 }, { t0: 5, t1: 5.1 }], cuts: [{ id: 1, t0: 0, t1: 2 }], volume: { system: 3 } }, meta, { radius: 20 });
@@ -306,5 +306,29 @@ describe("keys on screen and title cards", () => {
     expect(cardOf({ title: "Привет", dur: 99 })).toEqual({ title: "Привет", sub: "", dur: 8 });
     expect(cardOf({ sub: "x" })).toBeNull();
     expect(projectOf({ intro: { title: "a", sub: "b", dur: 2 } }, meta, null).intro).toEqual({ title: "a", sub: "b", dur: 2 });
+  });
+});
+
+describe("pauses", () => {
+  // 20 s: talking (−20 dBFS) for 5 s, quiet (−70) for 6 s, talking again
+  const levels = Array.from({ length: 400 }, (_, f) => (f >= 100 && f < 220 ? -70 : -20));
+  test("a quiet, still stretch is found, kept short at both ends", () => {
+    const p = findPauses(levels, log([]), 20);
+    expect(p.length).toBe(1);
+    expect(p[0][0]).toBeCloseTo(5.3, 6);
+    expect(p[0][1]).toBeCloseTo(10.7, 6);
+  });
+  test("a click or a moving cursor keeps it alive; a cut already made is left out", () => {
+    // a click at 8 s splits it; the halves are still long enough
+    const clicked = findPauses(levels, log([[8000, 100, 100, 0, 80]]), 20);
+    expect(clicked.length).toBe(2);
+    expect(clicked[0][1]).toBeLessThan(7.8);
+    expect(clicked[1][0]).toBeGreaterThan(8.2);
+    // the cursor sweeping across the whole stretch: nothing dead
+    const moves: Array<[number, number, number]> = [];
+    for (let ms = 5000; ms <= 11000; ms += 50) moves.push([ms, ms / 5, 100]);
+    expect(findPauses(levels, log([], moves), 20)).toEqual([]);
+    const cut = findPauses(levels, log([]), 20, [{ id: 1, t0: 6, t1: 9 }]);
+    expect(cut.map(([a, b]) => [+a.toFixed(2), +b.toFixed(2)])).toEqual([[5.3, 6], [9, 10.7]]);
   });
 });

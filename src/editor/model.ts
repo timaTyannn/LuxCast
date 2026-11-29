@@ -193,6 +193,10 @@ export interface Look {
   subPos: "bottom" | "top";
   /** The shortcuts pressed shown as keycaps for a moment. */
   keysShow: boolean;
+  /** A soft apricot circle under the cursor. */
+  cursorHalo: boolean;
+  /** The rest of the picture dimmed around the cursor: 0 (off) … 1. */
+  spotlight: number;
 }
 
 export interface Project {
@@ -212,6 +216,8 @@ export interface Project {
   subtitles: Sub[];
   intro: Card | null;
   outro: Card | null;
+  /** The microphone and the narration played from their cleaned (denoised) files. */
+  clean: boolean;
 }
 
 export const DEFAULT_LOOK: Look = {
@@ -237,10 +243,12 @@ export const DEFAULT_LOOK: Look = {
   subSize: 0.042,
   subPos: "bottom",
   keysShow: true,
+  cursorHalo: false,
+  spotlight: 0,
 };
 
 /** The look's keys the settings keep as «the last style» (simple values only). */
-export const STYLE_KEYS: Array<keyof Look> = ["bg", "padding", "radius", "shadow", "cursorSize", "cursorSmooth", "cursorShow", "cursorHide", "clickRing", "clickBounce", "zoomDepth", "aspect", "motionBlur", "camShow", "camCorner", "camSize", "camRound", "tilt", "subShow", "subSize", "subPos", "keysShow"];
+export const STYLE_KEYS: Array<keyof Look> = ["bg", "padding", "radius", "shadow", "cursorSize", "cursorSmooth", "cursorShow", "cursorHide", "clickRing", "clickBounce", "zoomDepth", "aspect", "motionBlur", "camShow", "camCorner", "camSize", "camRound", "tilt", "subShow", "subSize", "subPos", "keysShow", "cursorHalo", "spotlight"];
 
 const clamp = (v: number, a: number, b: number): number => Math.min(Math.max(v, a), b);
 const num = (v: unknown, d: number, a: number, b: number): number => (typeof v === "number" && Number.isFinite(v) ? clamp(v, a, b) : d);
@@ -275,6 +283,8 @@ export function lookOf(raw: unknown): Look {
     subSize: num(r.subSize, d.subSize, 0.02, 0.09),
     subPos: r.subPos === "top" ? "top" : "bottom",
     keysShow: bool(r.keysShow, d.keysShow),
+    cursorHalo: bool(r.cursorHalo, d.cursorHalo),
+    spotlight: num(r.spotlight, d.spotlight, 0, 1),
   };
 }
 
@@ -331,6 +341,53 @@ export function cardOf(raw: unknown): Card | null {
   const r = raw as Record<string, unknown>;
   if (typeof r.title !== "string") return null;
   return { title: r.title.slice(0, 120), sub: typeof r.sub === "string" ? r.sub.slice(0, 200) : "", dur: num(r.dur, 2.5, 1, 8) };
+}
+
+/**
+ * The dead stretches of a recording: quiet (the sound under its floor + 8 dB, and under −30 dBFS) and
+ * nothing done (no click, no key, the cursor moving less than 8 px in 50 ms), at least `min` s, each
+ * kept `pad` s short at both ends, outside the cuts already made. `levels`: dBFS every 50 ms.
+ */
+export function findPauses(levels: number[], log: CursorLog, dur: number, cuts: Cut[] = [], min = 1.5, pad = 0.3): Array<[number, number]> {
+  const n = Math.min(levels.length, Math.ceil(dur * 20));
+  if (!n) return [];
+  const sorted = levels.slice(0, n).sort((a, b) => a - b);
+  const floor = sorted[Math.floor(n * 0.2)];
+  const quietBelow = Math.min(-30, Math.max(floor + 8, -55));
+  // what was done, frame by frame (50 ms)
+  const busy = new Uint8Array(n);
+  const mark = (ms: number, spread: number): void => {
+    for (let f = Math.max(0, Math.floor((ms - spread) / 50)); f <= Math.min(n - 1, Math.floor((ms + spread) / 50)); f++) busy[f] = 1;
+  };
+  for (const c of log.clicks) mark(c[0] + c[4] / 2, 300 + c[4] / 2);
+  for (const k of log.keys ?? []) mark(k[0], 300);
+  const moves = log.moves;
+  for (let i = 1; i < moves.length; i++) {
+    const [t0, x0, y0] = moves[i - 1];
+    const [t1, x1, y1] = moves[i];
+    // fast enough to count as showing something: 8 px in 50 ms
+    if (Math.hypot(x1 - x0, y1 - y0) / Math.max(1, t1 - t0) > 8 / 50) mark((t0 + t1) / 2, 100);
+  }
+  const out: Array<[number, number]> = [];
+  let start = -1;
+  for (let f = 0; f <= n; f++) {
+    const dead = f < n && levels[f] < quietBelow && !busy[f];
+    if (dead && start < 0) start = f;
+    if (!dead && start >= 0) {
+      const a = start * 0.05 + pad;
+      const b = Math.min(dur, f * 0.05) - pad;
+      if (b - a >= Math.max(0.3, min - 2 * pad)) out.push([a, b]);
+      start = -1;
+    }
+  }
+  // outside what is already cut
+  const kept: Array<[number, number]> = [];
+  for (const [a, b] of out) {
+    let pieces: Array<[number, number]> = [[a, b]];
+    for (const c of cuts) pieces = pieces.flatMap(([x, y]): Array<[number, number]> => (c.t1 <= x || c.t0 >= y ? [[x, y]] : ([[x, c.t0], [c.t1, y]] as Array<[number, number]>).filter(([p, q]) => q - p >= 0.3)));
+    kept.push(...pieces);
+  }
+  return kept;
 }
 
 /** The nearest speed LuxCast offers. */
@@ -449,6 +506,7 @@ export function projectOf(raw: unknown, meta: Meta, style: unknown): Project {
           .filter((v) => v && typeof v.file === "string" && /^voice-\d{1,20}\.wav$/.test(v.file) && Number.isFinite(v.t0) && Number.isFinite(v.t1) && v.t1 > v.t0)
           .map((v, i) => ({ id: Number.isFinite(v.id) ? v.id : i + 1, t0: clamp(v.t0, 0, dur), t1: clamp(v.t1, 0, dur + 3600), file: v.file }))
       : [],
+    clean: !!r?.clean,
     intro: cardOf(r?.intro),
     outro: cardOf(r?.outro),
     subtitles: Array.isArray(r?.subtitles)
