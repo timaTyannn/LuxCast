@@ -46,6 +46,29 @@ fn record(secs: f64) {
     }
 }
 
+/// `--selftest affinity`: the picker and the plaque (hidden windows with their real labels and pages)
+/// are seen by screenshots before a recording, hidden from every capture during it, seen again after;
+/// the editor never hides. Nothing shows on the screen.
+fn affinity(app: &tauri::AppHandle) {
+    use crate::record::{BAR, PICK, capture_hidden, recording_windows};
+    let make = |label: &str, page: &str| WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into())).visible(false).skip_taskbar(true).build();
+    let (Ok(pick), Ok(bar), Ok(editor)) = (make(PICK, "pick.html"), make(BAR, "bar.html"), make(crate::editor::LABEL, "editor.html")) else {
+        println!("{{\"error\": \"windows\"}}");
+        app.exit(2);
+        return;
+    };
+    let read = || [capture_hidden(&pick), capture_hidden(&bar), capture_hidden(&editor)];
+    let before = read();
+    recording_windows(app, true);
+    let during = read();
+    recording_windows(app, false);
+    let after = read();
+    let ok = before == [Some(false); 3] && during == [Some(true), Some(true), Some(false)] && after == [Some(false); 3];
+    let report = serde_json::json!({ "what": "affinity", "ok": ok, "before": before, "during": during, "after": after, "order": ["pick", "bar", "editor"] });
+    println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+    app.exit(if ok { 0 } else { 1 });
+}
+
 pub fn run(what: String, id: Option<String>) {
     #[cfg(windows)]
     if what == "record" {
@@ -85,6 +108,10 @@ pub fn run(what: String, id: Option<String>) {
             });
         })
         .setup(move |app| {
+            if what == "affinity" {
+                affinity(app.handle());
+                return Ok(());
+            }
             let url = format!("editor.html?selftest={what}{}", id.as_ref().map(|i| format!("&id={i}")).unwrap_or_default());
             let w = WebviewWindowBuilder::new(app, "selftest", WebviewUrl::App(url.into())).title("LuxCast selftest").visible(false).skip_taskbar(true).inner_size(1280.0, 720.0).build()?;
             let handle = app.handle().clone();

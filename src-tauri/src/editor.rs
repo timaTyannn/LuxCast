@@ -45,11 +45,8 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, id: &str) {
             .visible(false)
             .build();
         match built {
-            Ok(win) => {
-                crate::square_corners(&win);
-                // the editor is never in a recording of the screen
-                crate::record::exclude_from_capture(&win);
-            }
+            // seen by screenshots, as any window (only the corners and the plaque hide, while recording)
+            Ok(win) => crate::square_corners(&win),
             Err(err) => log::warn!("editor: cannot open: {err}"),
         }
     });

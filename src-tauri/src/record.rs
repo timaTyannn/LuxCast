@@ -210,6 +210,7 @@ pub fn pick<R: Runtime>(app: &AppHandle<R>, mode: &str) {
     };
     if let Some(win) = app.get_webview_window(PICK) {
         place(&win);
+        set_capture_hidden(&win, false);
         let _ = win.emit_to(PICK, EVENT_PICK, &info);
         let _ = win.show();
         let _ = win.set_focus();
@@ -228,7 +229,6 @@ pub fn pick<R: Runtime>(app: &AppHandle<R>, mode: &str) {
         .build();
     match built {
         Ok(win) => {
-            exclude_from_capture(&win);
             place(&win);
             // transparent until the page draws its shade, so it can show at once
             let _ = win.show();
@@ -251,6 +251,7 @@ pub fn cancel<R: Runtime>(app: &AppHandle<R>) {
     }
     if let Some(w) = app.get_webview_window(PICK) {
         let _ = w.hide();
+        set_capture_hidden(&w, false);
     }
     if let Ok(mut t) = rec.target.lock() {
         *t = None;
@@ -321,6 +322,7 @@ pub fn go<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
             let mut st = state_of("error");
             st.error = Some(err.clone());
             set_state(app, st);
+            recording_windows(app, false);
             if let Some(w) = app.get_webview_window(PICK) {
                 let _ = w.set_ignore_cursor_events(false);
                 let _ = w.show();
@@ -354,6 +356,8 @@ fn begin<R: Runtime>(app: &AppHandle<R>, t: &Target) -> Result<(), String> {
             (Source::Monitor { monitor: m.handle, crop: Some([x as u32, y as u32, w as u32, h as u32]) }, (m.left + x, m.top + y))
         }
     };
+    // from here until «Stop», the corners and the plaque are in no capture (not in the video)
+    recording_windows(app, true);
     // the picker: the area's corners stay (click-through); for a window or a screen it goes
     if let Some(w) = app.get_webview_window(PICK) {
         if t.mode == "area" {
@@ -415,6 +419,7 @@ fn watch<R: Runtime>(app: &AppHandle<R>, dir: PathBuf) {
 fn show_bar<R: Runtime>(app: &AppHandle<R>, m: &Monitor) {
     let (w, h) = ((420.0 * m.scale).round() as u32, (60.0 * m.scale).round() as u32);
     let place = |win: &tauri::WebviewWindow<R>| {
+        set_capture_hidden(win, true);
         let _ = win.set_size(PhysicalSize::new(w, h));
         let _ = win.set_position(PhysicalPosition::new(m.left + (m.w - w as i32) / 2, m.top));
         let _ = win.show();
@@ -435,26 +440,53 @@ fn show_bar<R: Runtime>(app: &AppHandle<R>, m: &Monitor) {
         .visible(false)
         .build();
     match built {
-        Ok(win) => {
-            exclude_from_capture(&win);
-            place(&win);
-        }
+        Ok(win) => place(&win),
         Err(err) => log::warn!("record: cannot open the plaque: {err}"),
     }
 }
 
-/// Our own windows stay out of every capture (WGC and DXGI both honour it).
-pub fn exclude_from_capture<R: Runtime>(win: &tauri::WebviewWindow<R>) {
+/// Keeps a window of ours out of every capture (`hidden`: WGC, DXGI and screenshots all honour it), or
+/// lets it be captured again. Only while a recording goes are our windows hidden: the rest of the time
+/// screenshots see them (the owner shows LuxCast to people that way).
+pub fn set_capture_hidden<R: Runtime>(win: &tauri::WebviewWindow<R>, hidden: bool) {
     #[cfg(windows)]
     if let Ok(hwnd) = win.hwnd() {
-        use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
         // SAFETY: our own live window.
-        if let Err(err) = unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) } {
-            log::debug!("record: cannot keep {} out of the capture: {err}", win.label());
+        if let Err(err) = unsafe { SetWindowDisplayAffinity(hwnd, if hidden { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) } {
+            log::debug!("record: cannot set {}'s capture: {err}", win.label());
         }
     }
     #[cfg(not(windows))]
-    let _ = win;
+    let _ = (win, hidden);
+}
+
+/// Whether a window of ours is kept out of capture now (for the checks).
+pub fn capture_hidden<R: Runtime>(win: &tauri::WebviewWindow<R>) -> Option<bool> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
+        let hwnd = win.hwnd().ok()?;
+        let mut a = 0u32;
+        // SAFETY: a plain query on our own window into a local.
+        unsafe { GetWindowDisplayAffinity(hwnd, &mut a) }.ok()?;
+        Some(a == WDA_EXCLUDEFROMCAPTURE.0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = win;
+        None
+    }
+}
+
+/// The windows seen while recording (the picker's corners, the plaque): out of every capture from
+/// the recording's start to its end, back in after it.
+pub fn recording_windows<R: Runtime>(app: &AppHandle<R>, hidden: bool) {
+    for label in [PICK, BAR] {
+        if let Some(w) = app.get_webview_window(label) {
+            set_capture_hidden(&w, hidden);
+        }
+    }
 }
 
 // ---------------------------------------------------------------- while recording
@@ -521,6 +553,7 @@ fn stop_with<R: Runtime>(app: &AppHandle<R>, warn: Option<String>) {
     if let Some(w) = app.get_webview_window(BAR) {
         let _ = w.hide();
     }
+    recording_windows(app, false);
     let s = app.state::<Store>().get();
     app.state::<crate::hotkeys::Hotkeys>().set_recording(app, false, &s);
     crate::tray::set_recording(app, false);

@@ -14,7 +14,8 @@ makes no network requests.
   under the cursor: drag an area (the last one is offered again), click a window, or take the whole
   screen. «PC sound» and «Microphone» switch the sound; a 3-2-1 and the recording starts. While it
   records, an area keeps four thin corners and a small plaque at the top shows the time, pause and
-  «Stop». Neither the corners, the plaque nor the editor ever get into the video.
+  «Stop». The corners and the plaque never get into the video; outside a recording every LuxCast window
+  can be screenshotted as usual.
 - **A window, not a rectangle.** A recorded window is followed wherever it goes and seen even when
   something covers it.
 - **The cursor apart.** The picture is recorded without the cursor; its moves, clicks (left, right,
