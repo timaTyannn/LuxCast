@@ -371,12 +371,14 @@ describe("0.7: joins, tilt, spotlight, music", () => {
     expect(transAt(4.6, p, 10)).toBeNull();
     // a cut's own kind wins; «none» there means none
     expect(transAt(4.25, { ...p, cuts: [{ id: 1, t0: 2, t1: 4, trans: "none" as const }] }, 10)).toBeNull();
-    expect(transAt(4.25, { ...p, cuts: [{ id: 1, t0: 2, t1: 4, trans: "zoom" as const }] }, 10)!.kind).toBe(2);
+    expect(transAt(4.25, { ...p, cuts: [{ id: 1, t0: 2, t1: 4, trans: "zoom" as const }] }, 10)!.kind).toBe(3);
     // a cut from the very start joins nothing
     expect(transAt(4.25, { ...p, cuts: [{ id: 1, t0: 0, t1: 4 }] }, 10)).toBeNull();
   });
-  test("joined cuts keep their transition", () => {
+  test("joined cuts keep their transition; 0.7's blur and flash become a push and a dissolve", () => {
     expect(normalizeCuts([{ id: 1, t0: 1, t1: 2, trans: "slide" }], 10)).toEqual([{ id: 1, t0: 1, t1: 2, trans: "slide" }]);
+    expect(normalizeCuts([{ id: 1, t0: 1, t1: 2, trans: "blur" as never }], 10)[0].trans).toBe("slide");
+    expect(lookOf({ trans: "flash" }).trans).toBe("fade");
   });
   test("tilt directions and the cursor side coming nearer", () => {
     expect(tiltAngles("right")).toEqual([22, 9]);

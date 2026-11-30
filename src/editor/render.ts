@@ -61,7 +61,7 @@ export interface Scene {
   /** The recording's colour filter: a 3 × 4 matrix, row by row. */
   filter: number[];
   /** A transition at a join: its kind (TRANS_KINDS' index), 0 … 1 through it, the camera on the held frame. */
-  trans: { kind: number; p: number; crop: { x: number; y: number; w: number; h: number } } | null;
+  trans: { kind: number; p: number; fa: number; crop: { x: number; y: number; w: number; h: number } } | null;
   sprites: Sprite[];
   /** Drawn with Canvas 2D over everything (the notes, the camera), W × H; none when nothing is there. */
   layer: ((g: OffscreenCanvasRenderingContext2D) => void) | null;
@@ -335,31 +335,34 @@ fn rounded(p: vec2f, c: vec2f, half: vec2f, r: f32) -> f32 {
   let local = u.frame.xy + raw * u.frame.zw;
   let d = rounded(local, c, half, u.radius);
   let fw = max(fwidth(d), 0.001);
+  // how much of the frame is seen (a «card» transition fades it; 1 otherwise)
+  let frameAlpha = select(1.0, u.trans.z, u.trans.x > 0.5);
   // the shadow: the frame's rounded box, 18 px lower at 1080 p, blurred over 48 px
   if (u.shadow > 0.0) {
     let blur = 48.0 * u.scale;
     let ds = rounded(local - vec2f(0.0, 18.0 * u.scale), c, half, u.radius);
-    let a = u.shadow * 0.75 * (1.0 - smoothstep(-blur * 0.4, blur, ds));
+    let a = u.shadow * 0.75 * (1.0 - smoothstep(-blur * 0.4, blur, ds)) * frameAlpha;
     col = mix(col, vec3f(0.0), a);
   }
   // the recording, through the camera, with a one-pixel soft edge
-  let inside = clamp(0.5 - d / fw, 0.0, 1.0);
+  let inside = clamp(0.5 - d / fw, 0.0, 1.0) * frameAlpha;
   let uv = clamp(raw, vec2f(0.0), vec2f(1.0));
   // a transition at a join: the frame held from before the cut (A) and this one (B), as its kind says
+  // (TRANS_KINDS: 1 dissolve, 2 push, 3 zoom through, 4 card, 5 wipe)
   let tk = u.trans.x;
-  let tp = smoothstep(0.0, 1.0, u.trans.y);
+  let tl = u.trans.y;
+  let tp = smoothstep(0.0, 1.0, tl);
   var uvA = uv;
   var uvB = uv;
   var useA = 0.0;
-  var spread = 0.0;
+  // the content smeared over the shutter: along a direction (push) or toward the middle (zoom)
+  var smear = vec2f(0.0);
+  var radial = 0.0;
   if (tk > 0.5) {
     useA = 1.0 - tp;
     if (tk > 1.5 && tk < 2.5) {
-      // zoom: A grows away, B settles from a little closer
-      uvA = vec2f(0.5) + (uv - vec2f(0.5)) / (1.0 + 0.3 * tp);
-      uvB = vec2f(0.5) + (uv - vec2f(0.5)) * (1.0 - 0.2 * (1.0 - tp));
-    } else if (tk > 2.5 && tk < 3.5) {
-      // slide: A goes out to the left, B comes in from the right
+      // push: B pushes A out to the left, eased, smeared by its own speed (6t(1 − t) of smoothstep)
+      let speed = 6.0 * tl * (1.0 - tl);
       if (uv.x < 1.0 - tp) {
         uvA = vec2f(uv.x + tp, uv.y);
         useA = 1.0;
@@ -367,30 +370,40 @@ fn rounded(p: vec2f, c: vec2f, half: vec2f, r: f32) -> f32 {
         uvB = vec2f(uv.x - (1.0 - tp), uv.y);
         useA = 0.0;
       }
+      smear = vec2f(speed * 0.05, 0.0);
+    } else if (tk > 2.5 && tk < 3.5) {
+      // zoom through: A rushes into its middle, B comes out of its own; the change in the middle
+      let za = 1.0 + 1.6 * tl * tl;
+      let zb = 1.0 + 1.6 * (1.0 - tl) * (1.0 - tl);
+      uvA = vec2f(0.5) + (uv - vec2f(0.5)) / za;
+      uvB = vec2f(0.5) + (uv - vec2f(0.5)) / zb;
+      useA = 1.0 - smoothstep(0.42, 0.58, tl);
+      radial = 0.3 * sin(3.14159 * tl);
     } else if (tk > 3.5 && tk < 4.5) {
-      // blur: both smeared sideways, most in the middle
-      spread = sin(3.14159 * tp) * 0.08;
+      // card: the frame itself moves (the scene); A on the first half, B on the second
+      useA = select(0.0, 1.0, tl < 0.5);
+    } else if (tk > 4.5) {
+      // wipe: a soft edge sweeping across from the left, a little slanted
+      let edge = uv.x * 0.86 + uv.y * 0.14;
+      let front = mix(-0.12, 1.12, tp);
+      useA = smoothstep(front - 0.07, front + 0.07, edge);
     }
   }
   // the motion blur: the picture taken along the camera's way over the shutter (one step when it stands)
-  let n = max(select(1, 9, spread > 0.0), i32(u.steps));
+  let moving = length(smear) > 0.001 || radial > 0.001;
+  let n = max(select(1, 11, moving), i32(u.steps));
   var v = vec3f(0.0);
   var va = vec3f(0.0);
   for (var i = 0; i < n; i++) {
     let k = (f32(i) + 0.5) / f32(n);
     let cr = mix(u.cropBefore, u.crop, k);
-    let jit = vec2f((k - 0.5) * spread, 0.0);
-    v += textureSampleBaseClampToEdge(vid, samp, hide(cr.xy + clamp(uvB + jit, vec2f(0.0), vec2f(1.0)) * cr.zw)).rgb;
-    va += textureSampleLevel(heldTex, samp, u.cropA.xy + clamp(uvA + jit, vec2f(0.0), vec2f(1.0)) * u.cropA.zw, 0.0).rgb;
+    let o = k - 0.5;
+    let pb = clamp(vec2f(0.5) + (uvB - vec2f(0.5)) * (1.0 + radial * o) + smear * o, vec2f(0.0), vec2f(1.0));
+    let pa = clamp(vec2f(0.5) + (uvA - vec2f(0.5)) * (1.0 + radial * o) + smear * o, vec2f(0.0), vec2f(1.0));
+    v += textureSampleBaseClampToEdge(vid, samp, hide(cr.xy + pb * cr.zw)).rgb;
+    va += textureSampleLevel(heldTex, samp, u.cropA.xy + pa * u.cropA.zw, 0.0).rgb;
   }
-  v = v / f32(n);
-  if (tk > 0.5) {
-    v = mix(v, va / f32(n), useA);
-    if (tk > 4.5) {
-      // flash: through white at the middle
-      v = mix(v, vec3f(1.0), 1.0 - abs(2.0 * tp - 1.0));
-    }
-  }
+  v = mix(v / f32(n), va / f32(n), select(0.0, useA, tk > 0.5));
   // the colour filter (an identity matrix when there is none)
   v = clamp(vec3f(dot(u.fm0.xyz, v) + u.fm0.w, dot(u.fm1.xyz, v) + u.fm1.w, dot(u.fm2.xyz, v) + u.fm2.w), vec3f(0.0), vec3f(1.0));
   col = mix(col, v, inside);
@@ -680,7 +693,7 @@ export class Renderer {
     const fm = sc.filter.length === 12 ? sc.filter : [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
     u.set(fm, 112);
     if (sc.trans) {
-      u.set([sc.trans.kind, sc.trans.p, 0, 0], 124);
+      u.set([sc.trans.kind, sc.trans.p, sc.trans.fa, 0], 124);
       u.set([sc.trans.crop.x, sc.trans.crop.y, sc.trans.crop.w, sc.trans.crop.h], 128);
     }
     d.queue.writeBuffer(this.ubo, 0, u);

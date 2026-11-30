@@ -78,9 +78,16 @@ export interface Cut {
   trans?: TransKind;
 }
 
-/** How one piece goes into the next where something was cut out. */
-export type TransKind = "none" | "fade" | "zoom" | "slide" | "blur" | "flash";
-export const TRANS_KINDS: TransKind[] = ["none", "fade", "zoom", "slide", "blur", "flash"];
+/** How one piece goes into the next where something was cut out (the order is the shader's). */
+export type TransKind = "none" | "fade" | "slide" | "zoom" | "card" | "wipe";
+export const TRANS_KINDS: TransKind[] = ["none", "fade", "slide", "zoom", "card", "wipe"];
+
+/** A transition's name from anything saved: 0.7's «blur» and «flash» became a push and a dissolve. */
+export function transKindOf(v: unknown): TransKind | null {
+  if (v === "blur") return "slide";
+  if (v === "flash") return "fade";
+  return TRANS_KINDS.includes(v as TransKind) ? (v as TransKind) : null;
+}
 
 /** A stretch of the recording played faster or slower (recording seconds). */
 export interface Speed {
@@ -312,6 +319,9 @@ export function spotsOf(raw: unknown, oldLook: unknown, dur: number): Spot[] {
   return typeof old === "number" && old > 0.01 ? [{ id: 1, t0: 0, t1: dur, amount: clamp(old, 0.1, 1) }] : [];
 }
 
+/** The subtitles' usual size: a share of the frame's height (100 % in the editor). */
+export const SUB_BASE = 0.042;
+
 export const DEFAULT_LOOK: Look = {
   bg: "mesh:aurora",
   bgMotion: 0.4,
@@ -361,7 +371,7 @@ export function lookOf(raw: unknown): Look {
   return {
     bg,
     bgMotion: num(r.bgMotion, d.bgMotion, 0, 1),
-    trans: TRANS_KINDS.includes(r.trans as TransKind) ? (r.trans as TransKind) : d.trans,
+    trans: transKindOf(r.trans) ?? d.trans,
     transDur: num(r.transDur, d.transDur, 0.2, 1.5),
     tiltMode: TILT_MODES.includes(r.tiltMode as TiltMode) ? (r.tiltMode as TiltMode) : d.tiltMode,
     bgColors: typeof r.bgColors === "string" && /^[0-9a-f]{6}(,[0-9a-f]{6}){0,4}$/i.test(r.bgColors) ? r.bgColors.toLowerCase() : "",
@@ -385,7 +395,7 @@ export function lookOf(raw: unknown): Look {
     camRound: bool(r.camRound, d.camRound),
     tilt: num(r.tilt, d.tilt, 0, 1),
     subShow: bool(r.subShow, d.subShow),
-    subSize: num(r.subSize, d.subSize, 0.02, 0.09),
+    subSize: num(r.subSize, d.subSize, SUB_BASE * 0.4, SUB_BASE * 2.6),
     subPos: r.subPos === "top" ? "top" : "bottom",
     keysShow: bool(r.keysShow, d.keysShow),
     cursorHalo: bool(r.cursorHalo, d.cursorHalo),
@@ -680,7 +690,7 @@ export function projectOf(raw: unknown, meta: Meta, style: unknown): Project {
 /** Cuts sorted, inside the recording, joined where they touch; at least 0.05 s each. */
 export function normalizeCuts(cuts: Cut[], dur: number): Cut[] {
   const s = cuts
-    .map((c) => ({ id: c.id, t0: clamp(Math.min(c.t0, c.t1), 0, dur), t1: clamp(Math.max(c.t0, c.t1), 0, dur), ...(c.trans && TRANS_KINDS.includes(c.trans) ? { trans: c.trans } : {}) }))
+    .map((c) => ({ id: c.id, t0: clamp(Math.min(c.t0, c.t1), 0, dur), t1: clamp(Math.max(c.t0, c.t1), 0, dur), ...(transKindOf(c.trans) ? { trans: transKindOf(c.trans)! } : {}) }))
     .filter((c) => c.t1 - c.t0 >= 0.05)
     .sort((a, b) => a.t0 - b.t0);
   const out: Cut[] = [];

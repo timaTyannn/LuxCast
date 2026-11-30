@@ -15,7 +15,7 @@ import { setLang, t, size as fmtSize } from "../common/i18n.ts";
 import { svg } from "../common/icons.ts";
 import { runExport, type Choice } from "./exporter.ts";
 import { background, bgUrl, call as invoke, COLORS, colorsOf, demo, fileUrl, GRADIENTS, LIVES, liveCss, MESHES, meshCss, open, prepare, type Opened } from "./load.ts";
-import { areaOf, BUILTIN_PRESETS, camera, cropOf, FILTERS, findPauses, musicGain, TILT_MODES, TRANS_KINDS, transAt, lookOf, cutAt, keptRanges, NOTE_COLORS, normalizeCuts, normalizeSpeeds, outDuration, outSize, pathAt, planZooms, rateAt, smoothPath, SPEEDS, styleOf, toRecording, toVideo, ZOOM_DEPTHS, type Area, type Aspect, type Cut, type Note, type NoteColor, type NoteKind, type Project, type Music, type Speed, type Spot, type TransKind, type Voice, type Zoom } from "./model.ts";
+import { areaOf, BUILTIN_PRESETS, camera, cropOf, FILTERS, findPauses, musicGain, SUB_BASE, TILT_MODES, TRANS_KINDS, transAt, lookOf, cutAt, keptRanges, NOTE_COLORS, normalizeCuts, normalizeSpeeds, outDuration, outSize, pathAt, planZooms, rateAt, smoothPath, SPEEDS, styleOf, toRecording, toVideo, ZOOM_DEPTHS, type Area, type Aspect, type Cut, type Note, type NoteColor, type NoteKind, type Project, type Music, type Speed, type Spot, type TransKind, type Voice, type Zoom } from "./model.ts";
 import { compose, MUSIC_STYLES, type MusicStyle } from "./musicgen.ts";
 import { Renderer } from "./render.ts";
 import { cardScene, sceneAt } from "./scene.ts";
@@ -117,8 +117,9 @@ async function boot(): Promise<void> {
     return;
   }
   viewCtx = r.attach(view);
+  view.addEventListener("wheel", subtitlesWheel, { passive: false });
   // the demo (a plain browser) can draw any background alone, to look at them side by side
-  if (demo) Object.assign(window, { luxBgPicture: async (bg: string, w: number, h: number, t: number) => URL.createObjectURL(await r!.picture(await background(bg), w, h, t)), luxCompose: compose });
+  if (demo) Object.assign(window, { luxBgPicture: async (bg: string, w: number, h: number, t: number) => URL.createObjectURL(await r!.picture(await background(bg), w, h, t)), luxCompose: compose, luxDemo: { P: () => P(), seek: (t: number) => seek(t), paint: () => paint() } });
   window.addEventListener("resize", () => {
     layout();
     paint();
@@ -449,8 +450,8 @@ function buildMusic(): void {
     const secs = (v: number): string => `${v.toFixed(1).replace(".", ",")} ${t("edSec")}`;
     slider(mu, t("edMusicVolume"), 0, 1, () => P().music!.volume, set((x, v) => (x.volume = v)), pct, { look: false });
     slider(mu, t("edMusicDuck"), 0, 0.9, () => P().music!.duck, set((x, v) => (x.duck = v)), pct, { look: false });
-    slider(mu, t("edMusicFadeIn"), 0, 5, () => P().music!.fadeIn, set((x, v) => (x.fadeIn = v)), secs, { look: false });
-    slider(mu, t("edMusicFadeOut"), 0, 8, () => P().music!.fadeOut, set((x, v) => (x.fadeOut = v)), secs, { look: false });
+    slider(mu, t("edMusicFadeIn"), 0, 5, () => P().music!.fadeIn, set((x, v) => (x.fadeIn = v)), secs, { look: false, step: 0.1 });
+    slider(mu, t("edMusicFadeOut"), 0, 8, () => P().music!.fadeOut, set((x, v) => (x.fadeOut = v)), secs, { look: false, step: 0.1 });
   }
   // composed here: each click another take in that style
   mu.append($("p", "ed-note", esc(t("edMusicCompose"))));
@@ -626,7 +627,7 @@ function buildCards(): void {
     text(c.title, t("edCardTitle"), (v) => (c.title = v));
     text(c.sub, t("edCardSub"), (v) => (c.sub = v));
     ca.append(box);
-    slider(ca, t("edCardDur"), 1, 8, () => c.dur, (v) => (c.dur = Math.round(v * 2) / 2), (v) => `${(Math.round(v * 2) / 2).toFixed(1).replace(".", ",")} ${t("edSeconds")}`, { look: false });
+    slider(ca, t("edCardDur"), 1, 8, () => c.dur, (v) => (c.dur = Math.round(v * 2) / 2), (v) => `${(Math.round(v * 2) / 2).toFixed(1).replace(".", ",")} ${t("edSeconds")}`, { look: false, step: 0.5 });
     const look = $("button", "ed-link", esc(t("edCardLook"))) as HTMLButtonElement;
     look.type = "button";
     look.addEventListener("click", () => {
@@ -713,7 +714,8 @@ function buildSubs(): void {
   }
   su.append(list);
   toggle(su, t("edSubsShow"), () => look().subShow, (v) => (look().subShow = v));
-  slider(su, t("edSubsSize"), 0.02, 0.09, () => look().subSize, (v) => (look().subSize = v), (v) => `${Math.round(v * 1080)}`);
+  slider(su, t("edSubsSize"), SUB_BASE * 0.4, SUB_BASE * 2.6, () => look().subSize, (v) => (look().subSize = v), (v) => `${Math.round((v / SUB_BASE) * 100)}%`, { step: SUB_BASE * 0.01 });
+  su.append($("p", "ed-note", esc(t("edSubsWheel"))));
   segs(su, [["bottom", t("edSubsBottom")], ["top", t("edSubsTop")]] as Array<["bottom" | "top", string]>, () => look().subPos, (v) => {
     snapshot();
     look().subPos = v;
@@ -1089,6 +1091,28 @@ function play(): void {
   });
 }
 
+/** The wheel over the subtitles on the preview: bigger or smaller, 2 % a notch (one undo step a turn). */
+let subWheelTimer = 0;
+function subtitlesWheel(e: WheelEvent): void {
+  if (!o || !e.deltaY || !P().look.subShow || !P().subtitles.length) return;
+  const b = view.getBoundingClientRect();
+  const y = (e.clientY - b.top) / b.height;
+  const near = P().look.subPos === "top" ? y < 0.3 : y > 0.7;
+  if (!near || e.clientX < b.left || e.clientX > b.right) return;
+  e.preventDefault();
+  if (subWheelTimer) clearTimeout(subWheelTimer);
+  else snapshot();
+  const l = P().look;
+  l.subSize = Math.min(SUB_BASE * 2.6, Math.max(SUB_BASE * 0.4, l.subSize + (e.deltaY < 0 ? 1 : -1) * SUB_BASE * 0.02 * (e.shiftKey ? 5 : 1)));
+  paint();
+  say(`${t("edSubsSize")}: ${Math.round((l.subSize / SUB_BASE) * 100)}%`);
+  subWheelTimer = window.setTimeout(() => {
+    subWheelTimer = 0;
+    buildSide();
+    commit(true);
+  }, 450);
+}
+
 /** A second, hidden player of the recording: it shows the frame before a cut when the playhead is scrubbed into a transition. */
 const helper = document.createElement("video");
 helper.muted = true;
@@ -1188,7 +1212,7 @@ function section(title: string): HTMLElement {
   return s;
 }
 
-function slider(parent: HTMLElement, label: string, min: number, max: number, get: () => number, set: (v: number) => void, fmtV: (v: number) => string, opts: { off?: boolean; look?: boolean } = {}): void {
+function slider(parent: HTMLElement, label: string, min: number, max: number, get: () => number, set: (v: number) => void, fmtV: (v: number) => string, opts: { off?: boolean; look?: boolean; step?: number } = {}): void {
   const row = $("div", `ed-row${opts.off ? " off" : ""}`);
   const s = $("div", "ed-slider", "<i></i><b></b>");
   const val = $("span", "ed-val");
@@ -1218,6 +1242,26 @@ function slider(parent: HTMLElement, label: string, min: number, max: number, ge
     s.addEventListener("pointermove", mv);
     s.addEventListener("pointerup", upf);
   });
+  // the wheel over the slider or its value: one step a notch (one unit of what it shows), ten with Shift;
+  // one undo step for the whole turn of the wheel
+  const step = opts.step ?? (fmtV === pct ? 0.01 : (max - min) / 100);
+  let wheelTimer = 0;
+  const wheel = (e: WheelEvent): void => {
+    if (row.classList.contains("off") || !e.deltaY) return;
+    e.preventDefault();
+    if (wheelTimer) clearTimeout(wheelTimer);
+    else snapshot();
+    const n = Math.round((get() - min) / step) + (e.deltaY < 0 ? 1 : -1) * (e.shiftKey ? 10 : 1);
+    set(Math.min(max, Math.max(min, min + n * step)));
+    paintS();
+    paint();
+    wheelTimer = window.setTimeout(() => {
+      wheelTimer = 0;
+      commit(opts.look ?? true);
+    }, 450);
+  };
+  s.addEventListener("wheel", wheel, { passive: false });
+  val.addEventListener("wheel", wheel, { passive: false });
   row.append($("span", "lbl", esc(label)), s, val);
   parent.append(row);
   paintS();
@@ -1459,7 +1503,7 @@ function buildSide(): void {
     tchips.append(b);
   }
   tj.append(tchips);
-  slider(tj, t("edTransDur"), 0.2, 1.5, () => look().transDur, (v) => (look().transDur = v), (v) => `${v.toFixed(1).replace(".", ",")} ${t("edSec")}`, { off: look().trans === "none" });
+  slider(tj, t("edTransDur"), 0.2, 1.5, () => look().transDur, (v) => (look().transDur = v), (v) => `${v.toFixed(1).replace(".", ",")} ${t("edSec")}`, { off: look().trans === "none", step: 0.1 });
   (tj.lastElementChild as HTMLElement).classList.add("ed-gap");
   tj.append($("p", "ed-note", esc(t(P().cuts.length ? "edTransLine" : "edTransNoCuts"))));
   // the recording's colour filter
@@ -1489,7 +1533,7 @@ function buildSide(): void {
   // the frame
   const fr = section(t("edFrame"));
   slider(fr, t("edPadding"), 0, 0.2, () => look().padding, (v) => (look().padding = v), pct);
-  slider(fr, t("edRadius"), 0, 40, () => look().radius, (v) => (look().radius = Math.round(v)), (v) => `${Math.round(v)}`);
+  slider(fr, t("edRadius"), 0, 40, () => look().radius, (v) => (look().radius = Math.round(v)), (v) => `${Math.round(v)}`, { step: 1 });
   slider(fr, t("edShadow"), 0, 1, () => look().shadow, (v) => (look().shadow = v), pct);
   slider(fr, t("edTilt"), 0, 1, () => look().tilt, (v) => (look().tilt = v), pct);
   // which way it turns: four presets, or toward the cursor
@@ -1553,7 +1597,7 @@ function buildSide(): void {
   const cu = section(t("edCursor"));
   const noCursor = !o.ctx.log.moves.length;
   toggle(cu, t("edCursorShow"), () => look().cursorShow, (v) => (look().cursorShow = v));
-  slider(cu, t("edCursorSize"), 0.5, 3, () => look().cursorSize, (v) => (look().cursorSize = v), (v) => `${v.toFixed(1).replace(".", ",")}×`, { off: noCursor });
+  slider(cu, t("edCursorSize"), 0.5, 3, () => look().cursorSize, (v) => (look().cursorSize = v), (v) => `${v.toFixed(1).replace(".", ",")}×`, { off: noCursor, step: 0.1 });
   slider(
     cu,
     t("edCursorSmooth"),
@@ -1799,7 +1843,7 @@ function openSpot(s: Spot): void {
   slider(popZoom, t("edSpotAmount"), 0.1, 1, () => s.amount, (v) => {
     s.amount = v;
     paintTimeline();
-  }, (v) => `${Math.round(v * 100)}%`, { look: false });
+  }, (v) => `${Math.round(v * 100)}%`, { look: false, step: 0.01 });
   const actions = $("div", "ed-pop-actions");
   actions.append(deleteButton("spot", s.id));
   popZoom.append(actions);
@@ -2193,7 +2237,7 @@ function openNote(n: Note): void {
     }
     popZoom.append(row);
     const base = o!.info.meta.h * 0.035;
-    slider(popZoom, t("edNoteSize"), base * 0.5, base * 3, () => n.size, (v) => (n.size = Math.round(v)), (v) => `${Math.round((v / base) * 100)}%`, { look: false });
+    slider(popZoom, t("edNoteSize"), base * 0.5, base * 3, () => n.size, (v) => (n.size = Math.round(v)), (v) => `${Math.round((v / base) * 100)}%`, { look: false, step: base * 0.01 });
   } else popZoom.append($("p", "ed-note", esc(t("edNoteBlurLine"))));
   const place = $("button", "ed-link", esc(t(n.kind === "text" ? "edNotePlaceText" : "edNotePlaceDrag"))) as HTMLButtonElement;
   place.type = "button";

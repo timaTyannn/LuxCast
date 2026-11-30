@@ -13,6 +13,12 @@ export const MUSIC_STYLES = [
   { id: "upbeat", ru: "Бодрая", en: "Upbeat" },
   { id: "corporate", ru: "Презентация", en: "Presentation" },
   { id: "ambient", ru: "Эмбиент", en: "Ambient" },
+  { id: "cinematic", ru: "Кино", en: "Cinematic" },
+  { id: "synthwave", ru: "Синтвейв", en: "Synthwave" },
+  { id: "house", ru: "Хаус", en: "House" },
+  { id: "hiphop", ru: "Хип-хоп", en: "Hip-hop" },
+  { id: "piano", ru: "Фортепиано", en: "Piano" },
+  { id: "warm", ru: "Тёплая", en: "Warm" },
 ] as const;
 export type MusicStyle = (typeof MUSIC_STYLES)[number]["id"];
 
@@ -35,18 +41,23 @@ const mtof = (m: number): number => 440 * 2 ** ((m - 69) / 12);
 const MAJ = { I: [0, 4, 7], ii: [2, 5, 9], iii: [4, 7, 11], IV: [5, 9, 12], V: [7, 11, 14], vi: [9, 12, 16] };
 const MAJ7 = { I: [0, 4, 7, 11], ii: [2, 5, 9, 12], iii: [4, 7, 11, 14], IV: [5, 9, 12, 16], V: [7, 11, 14, 17], vi: [9, 12, 16, 19] };
 const MIN = { i: [0, 3, 7], iv: [5, 8, 12], v: [7, 10, 14], VI: [8, 12, 15], III: [3, 7, 10], VII: [10, 14, 17] };
+const MIN7 = { i: [0, 3, 7, 10], iv: [5, 8, 12, 15], v: [7, 10, 14, 17], VI: [8, 12, 15, 19], III: [3, 7, 10, 14], VII: [10, 14, 17, 20] };
 
 interface Style {
   bpm: [number, number];
   progs: number[][][];
   /** Bars a chord lasts. */
   per: number;
-  drums: "none" | "pop" | "four" | "lofi" | "soft";
-  chords: "pad" | "ep" | "stab" | "piano";
+  drums: "none" | "pop" | "four" | "lofi" | "soft" | "cine" | "synth" | "boombap";
+  chords: "pad" | "ep" | "stab" | "piano" | "organ" | "nylon";
+  /** The pad chopped in sixteenths (a trance gate). */
+  gate?: boolean;
+  /** A low piano repeating the root and the fifth in eighths. */
+  ostinato?: boolean;
   pad: boolean;
   arp: boolean;
   bells: boolean;
-  bass: "none" | "long" | "eighths" | "pulse";
+  bass: "none" | "long" | "eighths" | "pulse" | "offbeat";
   swing: number;
   crackle: boolean;
   /** Where keys may sit (MIDI of the root, low … high). */
@@ -60,6 +71,12 @@ const STYLES: Record<MusicStyle, Style> = {
   upbeat: { bpm: [120, 126], progs: [[MAJ.I, MAJ.V, MAJ.vi, MAJ.IV], [MAJ.vi, MAJ.IV, MAJ.I, MAJ.V]], per: 1, drums: "four", chords: "stab", pad: true, arp: true, bells: false, bass: "pulse", swing: 0, crackle: false, keys: [57, 64] },
   corporate: { bpm: [96, 104], progs: [[MAJ.I, MAJ.V, MAJ.vi, MAJ.IV], [MAJ.IV, MAJ.I, MAJ.V, MAJ.vi]], per: 1, drums: "soft", chords: "piano", pad: true, arp: false, bells: true, bass: "eighths", swing: 0, crackle: false, keys: [57, 64] },
   ambient: { bpm: [60, 66], progs: [[MAJ7.I, MAJ7.IV], [MAJ7.vi, MAJ7.IV], [MAJ7.I, MAJ7.V]], per: 2, drums: "none", chords: "pad", pad: true, arp: false, bells: true, bass: "long", swing: 0, crackle: false, keys: [55, 62] },
+  cinematic: { bpm: [70, 78], progs: [[MIN.i, MIN.VI, MIN.III, MIN.VII], [MIN.i, MIN.iv, MIN.VI, MIN.v]], per: 2, drums: "cine", chords: "pad", pad: true, arp: false, bells: false, bass: "long", swing: 0, crackle: false, keys: [50, 57], ostinato: true },
+  synthwave: { bpm: [96, 108], progs: [[MIN.i, MIN.VI, MIN.III, MIN.VII], [MIN.VI, MIN.VII, MIN.i, MIN.i]], per: 1, drums: "synth", chords: "pad", pad: true, arp: true, bells: false, bass: "eighths", swing: 0, crackle: false, keys: [52, 59], gate: true },
+  house: { bpm: [118, 122], progs: [[MIN7.i, MIN7.VI, MIN7.VII, MIN7.iv], [MIN7.i, MIN7.iv, MIN7.v, MIN7.i]], per: 1, drums: "four", chords: "organ", pad: false, arp: false, bells: false, bass: "offbeat", swing: 0, crackle: false, keys: [55, 62] },
+  hiphop: { bpm: [86, 92], progs: [[MIN7.i, MIN7.iv, MIN7.VI, MIN7.v], [MIN7.i, MIN7.VII, MIN7.VI, MIN7.v]], per: 1, drums: "boombap", chords: "ep", pad: false, arp: false, bells: false, bass: "long", swing: 0.58, crackle: true, keys: [53, 60] },
+  piano: { bpm: [66, 74], progs: [[MAJ7.I, MAJ7.vi, MAJ7.IV, MAJ7.V], [MAJ7.I, MAJ7.iii, MAJ7.vi, MAJ7.IV]], per: 1, drums: "none", chords: "piano", pad: false, arp: false, bells: false, bass: "none", swing: 0, crackle: false, keys: [55, 62] },
+  warm: { bpm: [92, 100], progs: [[MAJ.I, MAJ.IV, MAJ.vi, MAJ.V], [MAJ.I, MAJ.iii, MAJ.IV, MAJ.V]], per: 1, drums: "soft", chords: "nylon", pad: false, arp: false, bells: true, bass: "long", swing: 0, crackle: false, keys: [55, 62] },
 };
 
 /** `seconds` of music in `style`: 48 kHz stereo, 16-bit, interleaved; peaks at −1 dBFS. */
@@ -142,13 +159,21 @@ export async function compose(style: MusicStyle, seconds: number, seed: number):
       for (let e = 0; e < 8; e++) piano(ctx, keysBus, notes[e % notes.length] + (e >= 4 ? 12 : 0), at(b, e / 2), e % 4 === 0 ? 0.9 : 0.55);
     } else if (st.chords === "stab" && !intro) {
       for (const e of [1, 3, 5, 7]) stab(ctx, keysBus, notes, at(b, e / 2), 0.6);
+    } else if (st.chords === "organ") {
+      // softer while the beat has not come in yet
+      for (const e of [0.5, 1.5, 2.5, 3.25]) organ(ctx, keysBus, notes, at(b, e), (e === 3.25 ? 0.55 : 0.8) * (intro ? 0.6 : 1));
+    } else if (st.chords === "nylon") {
+      for (const [e, v] of [[0, 0.9], [1.5, 0.6], [2, 0.75], [3.5, 0.55]] as const) strum(ctx, keysBus, notes, at(b, e), v);
     } else if (st.chords === "pad" && !st.pad) pad(ctx, padBus, notes, t0, bar);
+    if (st.gate && !intro && !outro) for (let s = 0; s < 16; s++) gate(padBus, at(b, s / 4), beat / 4);
+    if (st.ostinato) for (let e = 0; e < 8; e++) piano(ctx, keysBus, root + chord[0] - 12 + (e % 2 ? 7 : 0), at(b, e / 2), e % 4 === 0 ? 0.8 : 0.5);
     // the bass
     if (st.bass === "long") bass(ctx, bassBus, lowRoot, t0, bar, 0.65);
     else if (st.bass === "eighths" && !intro) for (let e = 0; e < 8; e++) bass(ctx, bassBus, lowRoot + (e === 6 ? 7 : 0), at(b, e / 2), beat * 0.45, e % 2 ? 0.6 : 0.85);
     else if (st.bass === "pulse" && !intro) for (let e = 0; e < 8; e++) bass(ctx, bassBus, lowRoot + (e % 2 ? 12 : 0), at(b, e / 2), beat * 0.4, 0.8);
+    else if (st.bass === "offbeat" && !intro) for (const e of [0.5, 1.5, 2.5, 3.5, 3.75]) bass(ctx, bassBus, lowRoot + (e === 3.75 ? 12 : 0), at(b, e), beat * 0.3, 0.85);
     // the arpeggio: up and down the chord over two octaves, sixteenths
-    if (st.arp && (lift || style === "tech") && !intro && !outro) {
+    if (st.arp && (lift || style === "tech" || style === "synthwave") && !intro && !outro) {
       const ladder = [...notes, ...notes.map((n) => n + 12)];
       const order = [0, 1, 2, 3, 4, 3, 2, 1];
       for (let s = 0; s < 16; s++) pluck(ctx, arpBus, ladder[order[s % order.length] % ladder.length] + 12, at(b, s / 4), s % 4 === 0 ? 0.9 : 0.55, s % 2 ? -0.35 : 0.35);
@@ -179,6 +204,25 @@ export async function compose(style: MusicStyle, seconds: number, seed: number):
       snare(ctx, drumBus, noise, at(b, 1), 0.55);
       snare(ctx, drumBus, noise, at(b, 3), 0.55);
       for (let e = 0; e < 8; e++) hat(ctx, drumBus, noise, swung(b, e), e % 2 ? 0.25 : 0.4, false);
+    } else if (st.drums === "cine") {
+      // a low drum on the first beat of every other bar, a softer one before it comes back
+      if (b % 2 === 0) tom(ctx, drumBus, at(b, 0), 1);
+      if (b % 2 === 1) tom(ctx, drumBus, at(b, 3.5), 0.5);
+    } else if (st.drums === "synth") {
+      kick(ctx, drumBus, at(b, 0), 1);
+      kick(ctx, drumBus, at(b, 2), 0.9);
+      snare(ctx, drumBus, noise, at(b, 1), 0.8);
+      clap(ctx, drumBus, noise, at(b, 1), 0.4);
+      snare(ctx, drumBus, noise, at(b, 3), 0.8);
+      clap(ctx, drumBus, noise, at(b, 3), 0.4);
+      for (let s = 0; s < 16; s++) hat(ctx, drumBus, noise, at(b, s / 4), s % 2 ? 0.18 : 0.3, false);
+    } else if (st.drums === "boombap") {
+      kick(ctx, drumBus, at(b, 0), 1);
+      kick(ctx, drumBus, swung(b, 3), 0.7);
+      kick(ctx, drumBus, at(b, 2.5), 0.8);
+      snare(ctx, drumBus, noise, at(b, 1), 0.85);
+      snare(ctx, drumBus, noise, at(b, 3), 0.85);
+      for (let e = 0; e < 8; e++) hat(ctx, drumBus, noise, swung(b, e), e % 2 ? 0.22 : 0.42, false);
     } else if (st.drums === "soft") {
       kick(ctx, drumBus, at(b, 0), 0.7);
       kick(ctx, drumBus, at(b, 2), 0.5);
@@ -339,6 +383,53 @@ function hat(ctx: BaseAudioContext, out: AudioNode, noise: AudioBuffer, t: numbe
 
 function shaker(ctx: BaseAudioContext, out: AudioNode, noise: AudioBuffer, t: number, vel: number): void {
   noiseHit(ctx, out, noise, t, biquad(ctx, "bandpass", 6000, 1.5), 0.18 * vel, 0.01, 0.06);
+}
+
+/** A low drum (a timpani-like hit): a sine falling in pitch, a little noise on top. */
+function tom(ctx: BaseAudioContext, out: AudioNode, t: number, vel: number): void {
+  const o = ctx.createOscillator();
+  o.frequency.setValueAtTime(95, t);
+  o.frequency.exponentialRampToValueAtTime(46, t + 0.5);
+  const g = env(ctx, t, 0.85 * vel, 0.004, 0.05, 1.1);
+  o.connect(g).connect(out);
+  o.start(t);
+  o.stop(t + 1.3);
+}
+
+/** A short organ chord: squares an octave up over sines, through a soft lowpass. */
+function organ(ctx: BaseAudioContext, out: AudioNode, notes: number[], t: number, vel: number): void {
+  const lp = biquad(ctx, "lowpass", 1800, 0.7);
+  const g = env(ctx, t, 0.06 * vel, 0.005, 0.12, 0.14);
+  for (const m of notes) {
+    osc(ctx, "sine", mtof(m), t, t + 0.4).connect(lp);
+    const sq = ctx.createGain();
+    sq.gain.value = 0.35;
+    osc(ctx, "square", mtof(m + 12), t, t + 0.4).connect(sq).connect(lp);
+  }
+  lp.connect(g).connect(out);
+}
+
+/** A strummed chord on nylon strings: each note a soft pluck, a moment after the one below. */
+function strum(ctx: BaseAudioContext, out: AudioNode, notes: number[], t: number, vel: number): void {
+  notes.forEach((m, i) => {
+    const s = t + i * 0.022;
+    const lp = biquad(ctx, "lowpass", 2400, 0.8);
+    lp.frequency.setValueAtTime(2600, s);
+    lp.frequency.exponentialRampToValueAtTime(800, s + 0.5);
+    const g = env(ctx, s, 0.08 * vel, 0.003, 0.01, 1.1);
+    osc(ctx, "triangle", mtof(m), s, s + 1.3).connect(lp);
+    const h = ctx.createGain();
+    h.gain.value = 0.25;
+    osc(ctx, "sine", mtof(m) * 2, s, s + 1.3).connect(h).connect(lp);
+    lp.connect(g).connect(out);
+  });
+}
+
+/** The pad bus open for half of a sixteenth, shut for the rest (a trance gate). */
+function gate(g: GainNode, t: number, len: number): void {
+  const v = g.gain.value;
+  g.gain.setValueAtTime(v, t);
+  g.gain.setValueAtTime(v * 0.15, t + len * 0.55);
 }
 
 /** The pad bus pulled down on a kick and let back up (the «pumping» of dance music). */

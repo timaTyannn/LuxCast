@@ -3,7 +3,7 @@
  * sits, what the camera sees, the cursor and the click rings. The preview and the export both build
  * their frames here.
  */
-import { apply3, areaOf, bounce, camera, filterMatrix, spotAt, tiltAngles, transAt, frameRect, IDENTITY_MATRIX, idleFade, invert3, keyAt, NOTE_COLORS, noteAlpha, pathAt, rateAt, shapeAt, squareToQuad, tiltQuad, toVideo, type CursorLog, type Meta, type Note, type Project } from "./model.ts";
+import { apply3, areaOf, bounce, camera, filterMatrix, spotAt, tiltAngles, TRANS_KINDS, transAt, frameRect, IDENTITY_MATRIX, idleFade, invert3, keyAt, NOTE_COLORS, noteAlpha, pathAt, rateAt, shapeAt, squareToQuad, tiltQuad, toVideo, type CursorLog, type Meta, type Note, type Project } from "./model.ts";
 import type { Scene, Sprite } from "./render.ts";
 
 /** A cursor shape's place in the atlas and its size and hot spot (recording px). */
@@ -248,13 +248,27 @@ function viewAt(t: number, c: Ctx): { x: number; y: number; w: number; h: number
  * share of a frame earlier goes with it (the shutter), and the renderer smears the picture between the
  * two, in as many steps as the move is long in pixels (none when the camera stands).
  */
+/** The frame's place and how much of it is seen during a «card» transition (as it is otherwise). */
+function cardMove(fr: { x: number; y: number; w: number; h: number; r: number }, tr: { kind: number; p: number } | null, H: number): { fr: { x: number; y: number; w: number; h: number; r: number }; fa: number } {
+  if (!tr || TRANS_KINDS[tr.kind] !== "card") return { fr, fa: 1 };
+  const out = tr.p < 0.5;
+  // 0 where it rests, 1 off: cubic in going out, cubic out coming in
+  const q = out ? (tr.p * 2) ** 3 : (1 - (tr.p - 0.5) * 2) ** 3;
+  const s = 1 - 0.1 * q;
+  const cx = fr.x + fr.w / 2;
+  const cy = fr.y + fr.h / 2 + (out ? -1 : 1) * q * H * 0.3;
+  return { fr: { x: cx - (fr.w * s) / 2, y: cy - (fr.h * s) / 2, w: fr.w * s, h: fr.h * s, r: fr.r * s }, fa: 1 - q };
+}
+
 export function sceneAt(t: number, W: number, H: number, c: Ctx, fps = 60): Scene {
   // the shutter is a share of a video frame; in a sped-up piece that is more of the recording
   fps = fps / rateAt(t, c.project.speeds);
   const { meta, project: p, log } = c;
   const look = p.look;
   const area = areaOf(meta, p.crop);
-  const fr = frameRect(W, H, look, area);
+  const tr = transAt(t, p, meta.duration_ms / 1000);
+  // «card»: the frame leaves upward, faster and faster (the first half), the next one rises and settles
+  const { fr, fa } = cardMove(frameRect(W, H, look, area), tr, H);
   const view = viewAt(t, c);
   const vw = view.w * meta.w;
   const vh = view.h * meta.h;
@@ -275,7 +289,6 @@ export function sceneAt(t: number, W: number, H: number, c: Ctx, fps = 60): Scen
   }
   // recording px → frame px → the screen, through the 3D tilt (plain when there is none)
   const k0 = fr.w / vw;
-  const tr = transAt(t, p, meta.duration_ms / 1000);
   // «follow»: the cursor's place over the last 0.8 s, the later moments weighing more (a slow turn)
   let followAt: [number, number] | null = null;
   if (look.tiltMode === "follow" && look.tilt > 0.001 && log.moves.length) {
@@ -348,6 +361,7 @@ export function sceneAt(t: number, W: number, H: number, c: Ctx, fps = 60): Scen
   const camSrc = look.camShow && c.camFrame ? c.camFrame(t) : null;
   const unit = H / 1080;
   const subs = look.subShow ? p.subtitles.filter((s) => t >= s.t0 && t < s.t1 && s.text.trim()) : [];
+  if (fa < 1) for (const sp of sprites) sp.alpha *= fa;
   const key = look.keysShow ? keyAt(log, ms) : null;
   // the spotlight: where the cursor is (none when it is hidden or out of the view)
   const spotA = log.moves.length ? spotAt(p.spots, t) : 0;
@@ -437,7 +451,7 @@ export function sceneAt(t: number, W: number, H: number, c: Ctx, fps = 60): Scen
     // the background moves with the video's own time (no jump at a cut), after the title card
     bgT: ((p.intro?.dur ?? 0) + toVideo(t, p.cuts, meta.duration_ms / 1000, p.speeds)) * look.bgMotion,
     filter: filterMatrix(look.filter, look.filterAmount),
-    trans: tr ? { kind: tr.kind, p: tr.p, crop: viewAt(tr.aT, c) } : null,
+    trans: tr ? { kind: tr.kind, p: tr.p, fa, crop: viewAt(tr.aT, c) } : null,
     sprites,
   };
 }
