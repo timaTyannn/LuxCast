@@ -1,6 +1,6 @@
 /** The editor's model (`bun test`). */
 import { describe, expect, test } from "bun:test";
-import { apply3, areaOf, cardOf, filterMatrix, findPauses, IDENTITY_MATRIX, musicGain, musicOf, spotAt, spotsOf, tiltAngles, transAt, keyAt, keyCaps, srtOf, bounce, invert3, squareToQuad, tiltQuad, camera, clampCam, cropOf, cutAt, noteAlpha, noteOf, normalizeSpeeds, pieces, rateAt, speedOf, DEFAULT_LOOK, followCentres, frameRect, idleFade, keptRanges, lookOf, mix, normalizeCuts, outDuration, outSize, panEase, pathAt, planZooms, projectOf, rampOf, shapeAt, smoothPath, spring, styleOf, toRecording, toVideo, zoomEase, type CursorLog, type Meta, type Zoom } from "./model.ts";
+import { apply3, areaOf, cardOf, filterMatrix, findPauses, IDENTITY_MATRIX, layoutSub, subWords, musicGain, musicOf, spotAt, spotsOf, tiltAngles, transAt, keyAt, keyCaps, srtOf, bounce, invert3, squareToQuad, tiltQuad, camera, clampCam, cropOf, cutAt, noteAlpha, noteOf, normalizeSpeeds, pieces, rateAt, speedOf, DEFAULT_LOOK, followCentres, frameRect, idleFade, keptRanges, lookOf, mix, normalizeCuts, outDuration, outSize, panEase, pathAt, planZooms, projectOf, rampOf, shapeAt, smoothPath, spring, styleOf, toRecording, toVideo, zoomEase, type CursorLog, type Meta, type Zoom } from "./model.ts";
 
 const meta: Meta = { id: "1", name: "Запись", created: 0, source: "area", w: 1920, h: 1080, fps: 60, duration_ms: 60_000, system_audio: true, mic: false };
 const log = (clicks: CursorLog["clicks"], moves: CursorLog["moves"] = []): CursorLog => ({ version: 1, w: 1920, h: 1080, moves, clicks, shapes: [[0, 0], [5000, -1], [6000, 1]], kinds: [] });
@@ -402,5 +402,28 @@ describe("0.7: joins, tilt, spotlight, music", () => {
     expect(musicGain(m, 1, 10)).toBeCloseTo(0.25, 6);
     expect(musicGain(m, 5, 10)).toBeCloseTo(0.5, 6);
     expect(musicGain(m, 9.5, 10)).toBeCloseTo(0.125, 6);
+  });
+});
+
+describe("the subtitles' layout", () => {
+  const nb = " ";
+  test("short words go with the next one, particles and a dash with the one before", () => {
+    expect(subWords("дом в лесу и на поле")).toEqual(["дом", `в${nb}лесу`, `и${nb}на${nb}поле`]);
+    expect(subWords("так же — как было бы")).toEqual([`так${nb}же${nb}—`, "как", `было${nb}бы`]);
+    expect(subWords("в")).toEqual(["в"]);
+    expect(subWords("слово и")).toEqual([`слово${nb}и`]);
+  });
+  test("lines even, never wider than allowed, breaks typed by hand kept", () => {
+    const m = (s: string): number => s.length;
+    const text = "это довольно длинная строка субтитров которая не помещается";
+    const greedyFirst = "это довольно длинная строка субтитров".length;
+    const lines = layoutSub(text, m, 40);
+    expect(lines.length).toBe(2);
+    expect(lines.every((l) => l.length <= 40)).toBe(true);
+    // even: the first line is shorter than greedy wrapping would make it
+    expect(lines[0].length).toBeLessThan(greedyFirst);
+    expect(Math.abs(lines[0].length - lines[1].length)).toBeLessThanOrEqual(10);
+    expect(layoutSub("первая\nвторая", m, 100)).toEqual(["первая", "вторая"]);
+    expect(layoutSub("я иду в лес", m, 6).some((l) => l.endsWith(" в") || l.endsWith(`${nb}в`))).toBe(false);
   });
 });

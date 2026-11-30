@@ -3,7 +3,7 @@
  * sits, what the camera sees, the cursor and the click rings. The preview and the export both build
  * their frames here.
  */
-import { apply3, areaOf, bounce, camera, filterMatrix, spotAt, tiltAngles, TRANS_KINDS, transAt, frameRect, IDENTITY_MATRIX, idleFade, invert3, keyAt, NOTE_COLORS, noteAlpha, pathAt, rateAt, shapeAt, squareToQuad, tiltQuad, toVideo, type CursorLog, type Meta, type Note, type Project } from "./model.ts";
+import { apply3, areaOf, bounce, camera, filterMatrix, layoutSub, spotAt, tiltAngles, TRANS_KINDS, transAt, frameRect, IDENTITY_MATRIX, idleFade, invert3, keyAt, NOTE_COLORS, noteAlpha, pathAt, rateAt, shapeAt, squareToQuad, tiltQuad, toVideo, type CursorLog, type Meta, type Note, type Project } from "./model.ts";
 import type { Scene, Sprite } from "./render.ts";
 
 /** A cursor shape's place in the atlas and its size and hot spot (recording px). */
@@ -130,16 +130,8 @@ function drawSubs(g: OffscreenCanvasRenderingContext2D, text: string, W: number,
   g.save();
   g.font = `500 ${size}px "LM Text", "Segoe UI", sans-serif`;
   const max = W * 0.84;
-  const lines: string[] = [];
-  let line = "";
-  for (const word of text.split(/\s+/)) {
-    const next = line ? `${line} ${word}` : word;
-    if (line && g.measureText(next).width > max) {
-      lines.push(line);
-      line = word;
-    } else line = next;
-  }
-  if (line) lines.push(line);
+  // even lines, short words kept with their neighbours, line breaks typed by hand kept
+  const lines = layoutSub(text, (x) => g.measureText(x).width, max);
   const shown = lines.slice(-3);
   const lh = size * 1.28;
   const padX = size * 0.6;
@@ -432,7 +424,7 @@ export function sceneAt(t: number, W: number, H: number, c: Ctx, fps = 60): Scen
               g.stroke();
             }
           }
-          if (subs.length) drawSubs(g, subs.map((s) => s.text.trim()).join(" "), W, H, look.subSize, look.subPos);
+          if (subs.length) drawSubs(g, subs.map((s) => s.text.trim()).join("\n"), W, H, look.subSize, look.subPos);
           // the keys above the subtitles when both are at the bottom
           if (key) drawKeys(g, key.caps, key.alpha, W, H, subs.length && look.subPos === "bottom" ? look.subSize * H * 2.6 : 0);
         }

@@ -501,6 +501,76 @@ export function srtOf(p: { subtitles: Sub[]; cuts: Cut[]; speeds: Speed[] }, dur
   return lines.map((l, i) => `${i + 1}\n${stamp(l.a)} --> ${stamp(l.b)}\n${l.text}\n`).join("\n");
 }
 
+// ---------------------------------------------------------------- the subtitles' layout
+
+/** Short words that must not end a line (prepositions, conjunctions): they go with the next word. */
+const GLUE_NEXT = new Set(["в", "во", "к", "ко", "с", "со", "у", "о", "об", "обо", "от", "до", "на", "по", "за", "из", "изо", "без", "для", "под", "над", "при", "про", "и", "а", "но", "да", "или", "не", "ни", "a", "an", "the", "to", "of", "in", "on", "at", "by", "and", "or", "for", "with"]);
+/** Particles that stay with the word before them. */
+const GLUE_PREV = new Set(["же", "ж", "ли", "ль", "бы", "б"]);
+
+/**
+ * A subtitle paragraph's words as they may be broken: short words joined (a no-break space) to the
+ * next one, particles and a dash to the one before, so no line ends on «в» or starts with «—».
+ */
+export function subWords(par: string): string[] {
+  const out: string[] = [];
+  let carry = "";
+  for (const w of par.split(/\s+/).filter(Boolean)) {
+    const bare = w.toLowerCase().replace(/[«»"'„“”(),.!?:;…]/g, "");
+    if (!carry && out.length && (GLUE_PREV.has(bare) || /^[—–-]+$/.test(w))) {
+      out[out.length - 1] += `\u00a0${w}`;
+      continue;
+    }
+    const word = carry ? `${carry}\u00a0${w}` : w;
+    carry = "";
+    if (GLUE_NEXT.has(bare)) carry = word;
+    else out.push(word);
+  }
+  if (carry) {
+    if (out.length) out[out.length - 1] += `\u00a0${carry}`;
+    else out.push(carry);
+  }
+  return out;
+}
+
+/**
+ * A subtitle's text as lines no wider than `max` (`measure` gives a string's width): line breaks typed
+ * by hand kept, each paragraph in as few lines as it needs and those lines as even as they go.
+ */
+export function layoutSub(text: string, measure: (s: string) => number, max: number): string[] {
+  const lines: string[] = [];
+  for (const par of text.split("\n")) {
+    const words = subWords(par);
+    if (!words.length) continue;
+    const wrap = (w: number): string[] => {
+      const ls: string[] = [];
+      let line = "";
+      for (const word of words) {
+        const next = line ? `${line} ${word}` : word;
+        if (line && measure(next) > w) {
+          ls.push(line);
+          line = word;
+        } else line = next;
+      }
+      if (line) ls.push(line);
+      return ls;
+    };
+    const n = wrap(max).length;
+    // the narrowest width that still needs no more lines: the lines come out even
+    let lo = Math.max(...words.map(measure));
+    let hi = max;
+    if (n > 1 && lo < hi) {
+      for (let i = 0; i < 18 && hi - lo > 0.5; i++) {
+        const mid = (lo + hi) / 2;
+        if (wrap(mid).length <= n) hi = mid;
+        else lo = mid;
+      }
+    }
+    lines.push(...wrap(n > 1 ? hi : max));
+  }
+  return lines;
+}
+
 /** A title card from anything: a title of at most 120 characters, 1 … 8 s; none when it cannot be one. */
 export function cardOf(raw: unknown): Card | null {
   if (!raw || typeof raw !== "object") return null;

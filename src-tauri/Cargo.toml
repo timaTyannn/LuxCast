@@ -1,6 +1,6 @@
 [package]
 name = "luxcast"
-version = "0.7.1"
+version = "0.7.2"
 description = "LuxCast: a screen recorder for Windows with an editor: auto-zoom on clicks, a smooth cursor, a background and a frame"
 authors = ["timaTyannn"]
 license = "MIT"

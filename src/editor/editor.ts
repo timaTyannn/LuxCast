@@ -15,7 +15,7 @@ import { setLang, t, size as fmtSize } from "../common/i18n.ts";
 import { svg } from "../common/icons.ts";
 import { runExport, type Choice } from "./exporter.ts";
 import { background, bgUrl, call as invoke, COLORS, colorsOf, demo, fileUrl, GRADIENTS, LIVES, liveCss, MESHES, meshCss, open, prepare, type Opened } from "./load.ts";
-import { areaOf, BUILTIN_PRESETS, camera, cropOf, FILTERS, findPauses, musicGain, SUB_BASE, TILT_MODES, TRANS_KINDS, transAt, lookOf, cutAt, keptRanges, NOTE_COLORS, normalizeCuts, normalizeSpeeds, outDuration, outSize, pathAt, planZooms, rateAt, smoothPath, SPEEDS, styleOf, toRecording, toVideo, ZOOM_DEPTHS, type Area, type Aspect, type Cut, type Note, type NoteColor, type NoteKind, type Project, type Music, type Speed, type Spot, type TransKind, type Voice, type Zoom } from "./model.ts";
+import { areaOf, BUILTIN_PRESETS, camera, cropOf, FILTERS, findPauses, musicGain, SUB_BASE, TILT_MODES, TRANS_KINDS, transAt, lookOf, cutAt, keptRanges, NOTE_COLORS, normalizeCuts, normalizeSpeeds, outDuration, outSize, pathAt, planZooms, rateAt, smoothPath, SPEEDS, styleOf, toRecording, toVideo, ZOOM_DEPTHS, type Area, type Aspect, type Cut, type Note, type NoteColor, type NoteKind, type Project, type Music, type Speed, type Spot, type Sub, type TransKind, type Voice, type Zoom } from "./model.ts";
 import { compose, MUSIC_STYLES, type MusicStyle } from "./musicgen.ts";
 import { Renderer } from "./render.ts";
 import { cardScene, sceneAt } from "./scene.ts";
@@ -27,7 +27,7 @@ let r: Renderer | null = null;
 let o: Opened | null = null;
 let viewCtx: GPUCanvasContext | null = null;
 let dur = 0;
-type Kind = "zoom" | "cut" | "speed" | "note" | "voice" | "spot";
+type Kind = "zoom" | "cut" | "speed" | "note" | "voice" | "spot" | "sub";
 type Item = Zoom | Cut | Speed | Note | Voice;
 /** A narration being recorded: where it starts (recording time). */
 let voiceRec: { t0: number } | null = null;
@@ -670,6 +670,7 @@ function buildSubs(): void {
         snapshot();
         P().subtitles = segs.map((s, i) => ({ id: Date.now() + i, t0: s.t0, t1: s.t1, text: s.text }));
         if (!segs.length) say(t("edSubsNone"));
+        buildTimeline();
         commit();
       })
       .catch((e) => say(String(e), true))
@@ -688,17 +689,22 @@ function buildSubs(): void {
     const at = $("button", "ed-sub-t", fmt(s.t0)) as HTMLButtonElement;
     at.type = "button";
     at.addEventListener("click", () => seek(s.t0 + 0.01));
-    const input = $("input", "ed-input ed-sub-text") as HTMLInputElement;
+    const input = $("textarea", "ed-input ed-sub-text") as HTMLTextAreaElement;
     input.value = s.text;
+    input.rows = Math.max(1, Math.min(3, s.text.split("\n").length));
+    input.maxLength = 500;
     input.addEventListener("input", () => {
       if (first) snapshot();
       first = false;
       s.text = input.value;
+      input.rows = Math.max(1, Math.min(3, input.value.split("\n").length));
+      paintTimeline();
+      paint();
       commit();
     });
     input.addEventListener("keydown", (e) => {
       e.stopPropagation();
-      if (e.key === "Enter" || e.key === "Escape") input.blur();
+      if (e.key === "Escape") input.blur();
     });
     const x = $("button", "ed-sub-x", svg("x", 8)) as HTMLButtonElement;
     x.type = "button";
@@ -707,6 +713,7 @@ function buildSubs(): void {
       snapshot();
       P().subtitles = P().subtitles.filter((y) => y.id !== s.id);
       buildSide();
+      buildTimeline();
       commit();
     });
     row.append(at, input, x);
@@ -1837,6 +1844,80 @@ function addSpotHere(): void {
   openSpot(s);
 }
 
+/**
+ * A subtitle line: its words (line breaks typed by hand kept; Esc closes), split at the playhead into
+ * two lines (the words shared by the time each gets), joined with the next one, removed.
+ */
+function openSub(s: Sub): void {
+  sel = { kind: "sub", id: s.id };
+  paintTimeline();
+  popZoom.innerHTML = `<span class="micro">${esc(t("edSubPop"))}</span><span class="ed-note">${fmt(s.t0)} – ${fmt(s.t1)}</span>`;
+  const ta = $("textarea", "ed-input ed-sub-area") as HTMLTextAreaElement;
+  ta.value = s.text;
+  ta.rows = 3;
+  ta.maxLength = 500;
+  ta.placeholder = t("edSubText");
+  let first = true;
+  ta.addEventListener("input", () => {
+    if (first) snapshot();
+    first = false;
+    s.text = ta.value;
+    paintTimeline();
+    paint();
+    commit();
+  });
+  ta.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Escape") {
+      ta.blur();
+      closePop();
+      buildSide();
+    }
+  });
+  ta.addEventListener("change", () => buildSide());
+  popZoom.append(ta, $("p", "ed-note", esc(t("edSubTextNote"))));
+  const actions = $("div", "ed-pop-actions");
+  const tt = video.currentTime;
+  const split = $("button", "ed-btn line", `${svg("cut", 14)}<span>${esc(t("edSubSplit"))}</span>`) as HTMLButtonElement;
+  split.type = "button";
+  split.disabled = !(tt > s.t0 + 0.2 && tt < s.t1 - 0.2);
+  split.title = split.disabled ? t("edSubSplitWhere") : "";
+  split.addEventListener("click", () => {
+    snapshot();
+    const words = s.text.trim().split(/\s+/).filter(Boolean);
+    const k = Math.min(Math.max(1, Math.round((words.length * (tt - s.t0)) / (s.t1 - s.t0))), Math.max(1, words.length - 1));
+    const second: Sub = { id: Date.now(), t0: tt, t1: s.t1, text: words.slice(k).join(" ") };
+    s.text = words.slice(0, k).join(" ");
+    s.t1 = tt;
+    P().subtitles = [...P().subtitles, second].sort((a, b) => a.t0 - b.t0);
+    buildSide();
+    buildTimeline();
+    commit();
+    openSub(s);
+  });
+  const next = [...P().subtitles].sort((a, b) => a.t0 - b.t0).find((x) => x.t0 > s.t0 && x.id !== s.id);
+  const join = $("button", "ed-btn line", `${svg("plus", 14)}<span>${esc(t("edSubJoin"))}</span>`) as HTMLButtonElement;
+  join.type = "button";
+  join.title = t("edSubJoinTip");
+  join.disabled = !next;
+  join.addEventListener("click", () => {
+    if (!next) return;
+    snapshot();
+    s.text = `${s.text.trim()} ${next.text.trim()}`.trim();
+    s.t1 = Math.max(s.t1, next.t1);
+    P().subtitles = P().subtitles.filter((x) => x.id !== next.id);
+    buildSide();
+    buildTimeline();
+    commit();
+    openSub(s);
+  });
+  actions.append(split, join, deleteButton("sub", s.id));
+  popZoom.append(actions);
+  placePop(popZoom, tlInner.querySelector(".ed-block.sub.sel") ?? tlInner);
+  ta.focus();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+}
+
 /** A spotlight's strength and its removal. */
 function openSpot(s: Spot): void {
   popZoom.innerHTML = `<span class="micro">${esc(t("edSpotPop"))}</span><span class="ed-note">${esc(t("edSpotNote"))}</span>`;
@@ -1891,9 +1972,9 @@ function addCutHere(): void {
 
 // ---------------------------------------------------------------- the timeline
 
-const ROWS = { ruler: [0, 26], video: [28, 44], zoom: [76, 26], speed: [104, 26], cut: [132, 26], note: [160, 26], spot: [188, 26], voice: [216, 26] } as const;
-const KINDS: Kind[] = ["zoom", "speed", "cut", "note", "spot", "voice"];
-const itemsOf = (kind: Kind): Item[] => (kind === "zoom" ? P().zooms : kind === "cut" ? P().cuts : kind === "speed" ? P().speeds : kind === "note" ? P().notes : kind === "spot" ? P().spots : P().voices);
+const ROWS = { ruler: [0, 24], video: [26, 40], zoom: [70, 25], speed: [97, 25], cut: [124, 25], note: [151, 25], spot: [178, 25], sub: [205, 25], voice: [232, 25] } as const;
+const KINDS: Kind[] = ["zoom", "speed", "cut", "note", "spot", "sub", "voice"];
+const itemsOf = (kind: Kind): Item[] => (kind === "zoom" ? P().zooms : kind === "cut" ? P().cuts : kind === "speed" ? P().speeds : kind === "note" ? P().notes : kind === "spot" ? P().spots : kind === "sub" ? P().subtitles : P().voices);
 
 function xOf(tt: number): number {
   return (tt / Math.max(0.001, dur)) * tlInner.clientWidth;
@@ -1933,7 +2014,7 @@ function buildTimeline(): void {
   const vt = track(ROWS.video, "", "video");
   vt.append($("div", "ed-thumbs"));
   vt.addEventListener("pointerdown", (e) => scrub(e, vt));
-  const names: Record<Kind, string> = { zoom: t("edTrackZoom"), speed: t("edTrackSpeed"), cut: t("edTrackCut"), note: t("edTrackNote"), spot: t("edTrackSpot"), voice: t("edTrackVoice") };
+  const names: Record<Kind, string> = { zoom: t("edTrackZoom"), speed: t("edTrackSpeed"), cut: t("edTrackCut"), note: t("edTrackNote"), spot: t("edTrackSpot"), sub: t("edTrackSub"), voice: t("edTrackVoice") };
   for (const kind of KINDS) {
     const el = track(ROWS[kind], names[kind], kind);
     el.addEventListener("pointerdown", (e) => {
@@ -2015,6 +2096,7 @@ function blockLabel(kind: Kind, it: Item): string {
   if (kind === "speed") return `${svg("timer", 11)}<span>${n1((it as Speed).rate)}×</span>`;
   if (kind === "voice") return `${svg("mic", 11)}<span>${(it.t1 - it.t0).toFixed(1).replace(".", ",")}</span>`;
   if (kind === "spot") return `${svg("spot", 11)}<span>${Math.round((it as Spot).amount * 100)}%</span>`;
+  if (kind === "sub") return `<span>${esc((it as Sub).text.replace(/\s+/g, " ").trim() || "…")}</span>`;
   if (kind === "note") {
     const n = it as Note;
     const what = n.kind === "text" ? n.text.trim() || "…" : n.kind === "arrow" ? t("edNoteArrow") : n.kind === "blur" ? t("edNoteBlur") : t("edNoteBox");
@@ -2045,6 +2127,9 @@ function newBlock(e: PointerEvent, kind: Kind): void {
     } else if (kind === "spot") {
       const old = P().spots.find((s) => s.id === id);
       P().spots = [...P().spots.filter((s) => s.id !== id), { id, t0: a, t1: b, amount: old?.amount ?? 0.6 }].sort((x, y) => x.t0 - y.t0);
+    } else if (kind === "sub") {
+      const old = P().subtitles.find((s) => s.id === id);
+      P().subtitles = [...P().subtitles.filter((s) => s.id !== id), { id, t0: a, t1: b, text: old?.text ?? "" }].sort((x, y) => x.t0 - y.t0);
     } else {
       const old = P().notes.find((n) => n.id === id);
       if (old) {
@@ -2068,6 +2153,7 @@ function newBlock(e: PointerEvent, kind: Kind): void {
     else if (kind === "zoom") P().zooms = P().zooms.filter((z) => z.t1 - z.t0 >= 0.3);
     else if (kind === "speed") P().speeds = normalizeSpeeds(P().speeds, dur);
     else if (kind === "spot") P().spots = P().spots.filter((s) => s.t1 - s.t0 >= 0.3);
+    else if (kind === "sub") P().subtitles = P().subtitles.filter((s) => s.t1 - s.t0 >= 0.3);
     else P().notes = P().notes.filter((n) => n.t1 - n.t0 >= 0.2);
     const made = itemsOf(kind).find((x) => x.id === id);
     sel = kind !== "cut" && made ? { kind, id } : null;
@@ -2075,6 +2161,10 @@ function newBlock(e: PointerEvent, kind: Kind): void {
     commit();
     if (made && kind === "speed") openSpeed(made as Speed);
     if (made && kind === "spot") openSpot(made as Spot);
+    if (made && kind === "sub") {
+      buildSide();
+      openSub(made as Sub);
+    }
     if (made && kind === "note") openNote(made as Note);
   };
   window.addEventListener("pointermove", mv);
@@ -2120,6 +2210,10 @@ function dragBlock(e: PointerEvent, el: HTMLElement, kind: Kind, it: Item): void
       else if (kind === "note") P().notes.sort((a, c) => a.t0 - c.t0);
       else if (kind === "voice") P().voices.sort((a, c) => a.t0 - c.t0);
       else if (kind === "spot") P().spots.sort((a, c) => a.t0 - c.t0);
+      else if (kind === "sub") {
+        P().subtitles.sort((a, c) => a.t0 - c.t0);
+        buildSide();
+      }
       else P().zooms.sort((a, c) => a.t0 - c.t0);
       paintTimeline();
       commit();
@@ -2132,6 +2226,7 @@ function dragBlock(e: PointerEvent, el: HTMLElement, kind: Kind, it: Item): void
     else if (kind === "note") openNote(it as Note);
     else if (kind === "voice") openVoice(it as Voice);
     else if (kind === "spot") openSpot(it as Spot);
+    else if (kind === "sub") openSub(it as Sub);
     else openCut(it as Cut);
   };
   document.body.style.cursor = edge === "m" ? "grabbing" : "ew-resize";
@@ -2337,6 +2432,10 @@ function deleteSelected(): void {
   else if (sel.kind === "note") P().notes = P().notes.filter((n) => n.id !== id);
   else if (sel.kind === "voice") P().voices = P().voices.filter((v) => v.id !== id);
   else if (sel.kind === "spot") P().spots = P().spots.filter((s) => s.id !== id);
+  else if (sel.kind === "sub") {
+    P().subtitles = P().subtitles.filter((s) => s.id !== id);
+    buildSide();
+  }
   else P().cuts = P().cuts.filter((c) => c.id !== id);
   paintTime();
   sel = null;

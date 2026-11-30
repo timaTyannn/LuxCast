@@ -39,8 +39,10 @@ makes no network requests.
   something was cut out (dissolve, push, zoom through, card, wipe; each cut can have its own); music under the
   whole video, quieter while someone speaks, faded in and out: a file of your own or a track composed
   right there to the video's length (twelve styles, from tech, lo-fi and house to cinematic, piano
-  and ambient; each click another take); looks saved under a name (and four that come with it); subtitles from speech, corrected
-  in place, drawn into the video and saved as .srt; 16:9, 9:16, 1:1, 4:3 or as recorded. Every change
+  and ambient; each click another take); looks saved under a name (and four that come with it); subtitles from speech on their own
+  timeline track (each line moved, stretched, its words corrected, split at the playhead or joined with
+  the next; laid out in even lines, short words never left at a line's end, line breaks of your own
+  kept), drawn into the video and saved as .srt; 16:9, 9:16, 1:1, 4:3 or as recorded. Every change
   is saved by itself, and the look becomes the one new recordings start with. Every slider also turns
   with the mouse wheel, one unit a notch (ten with Shift); the wheel over the subtitles on the preview
   makes them bigger or smaller.
