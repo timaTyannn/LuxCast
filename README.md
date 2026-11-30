@@ -63,7 +63,9 @@ makes no network requests.
   there is no cursor log, so the drawn cursor and auto-zoom stay off.
 - **Export.** MP4 (H.264 and AAC; 720p, 1080p, 1440p or the recording's own size; 30, 60 or 120
   frames a second) or GIF (360p to 720p, 10 to 24 frames a second), faster than real time on the video card.
-  The preview and the export use the same drawing, so the file is what you saw. The sound can be evened
+  The preview and the export use the same drawing, so the file is what you saw. «Unedited» saves the
+  recording as it was captured instead (no background, zoom, cuts, music or notes; the cursor where it
+  was, the sound as recorded), «Both» saves the two files one after the other. The sound can be evened
   out to −14 LUFS (as YouTube plays), its peaks kept under −1 dBFS.
 - **Recordings** are listed in the window: open, rename, show in Explorer, delete (into the Recycle Bin;
   exported videos stay).

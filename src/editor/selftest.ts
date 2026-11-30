@@ -7,6 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { runExport } from "./exporter.ts";
 import { background, open, prepare } from "./load.ts";
 import { compose } from "./musicgen.ts";
+import { plainProject } from "./model.ts";
 import { Renderer } from "./render.ts";
 
 export async function run(what: string, id: string | null): Promise<void> {
@@ -58,6 +59,9 @@ export async function run(what: string, id: string | null): Promise<void> {
       o.ctx.project.music = { file: clip.file, name: "test", dur: clip.dur_ms / 1000, volume: 0.5, duck: 0.6, fadeIn: 1, fadeOut: 1, offset: 0 };
       report.musicFile = clip.file;
       report.music = await runExport(r, o.ctx, o.info.id, { format: "mp4", height: 720, fps: 30, loudness: true }, () => undefined, () => false);
+      // without editing: the recording as captured, in its own proportion, all of it
+      r.setBackground(await background("color:black"));
+      report.raw = await runExport(r, { ...o.ctx, project: { ...plainProject(o.ctx.project), name: "raw" } }, o.info.id, { format: "mp4", height: 720, fps: 30, loudness: false }, () => undefined, () => false);
     } catch (e) {
       report.error = String(e instanceof Error ? `${e.name}: ${e.message}` : e);
     }

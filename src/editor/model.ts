@@ -501,6 +501,53 @@ export function srtOf(p: { subtitles: Sub[]; cuts: Cut[]; speeds: Speed[] }, dur
   return lines.map((l, i) => `${i + 1}\n${stamp(l.a)} --> ${stamp(l.b)}\n${l.text}\n`).join("\n");
 }
 
+/**
+ * The recording as it was captured, for «Without editing»: no background, frame, zoom, cuts, speed,
+ * notes, subtitles, spotlight, music, title cards, narration, filter, transition or tilt; the cursor at
+ * its own size, where it was, unsmoothed; the PC's sound and the microphone as recorded.
+ */
+export function plainProject(p: Project): Project {
+  return {
+    ...p,
+    look: {
+      ...DEFAULT_LOOK,
+      bg: "color:black",
+      padding: 0,
+      radius: 0,
+      shadow: 0,
+      cursorSize: 1,
+      cursorSmooth: 0,
+      cursorShow: true,
+      cursorHide: false,
+      clickRing: false,
+      clickBounce: false,
+      cursorHalo: false,
+      aspect: "auto",
+      motionBlur: 0,
+      camShow: false,
+      tilt: 0,
+      subShow: false,
+      keysShow: false,
+      filter: "none",
+      trans: "none",
+      bgMotion: 0,
+    },
+    zooms: [],
+    cuts: [],
+    speeds: [],
+    notes: [],
+    voices: [],
+    subtitles: [],
+    spots: [],
+    intro: null,
+    outro: null,
+    music: null,
+    crop: null,
+    clean: false,
+    volume: { system: 1, mic: 1, voice: 0 },
+  };
+}
+
 // ---------------------------------------------------------------- the subtitles' layout
 
 /** Short words that must not end a line (prepositions, conjunctions): they go with the next word. */

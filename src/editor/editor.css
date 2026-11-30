@@ -277,6 +277,7 @@ body.ed-body { margin: 0; width: 100%; height: 100%; overflow: hidden; backgroun
 .ed-pop.on { display: block; }
 .ed-pop > .micro { margin-bottom: 12px; }
 .ed-pop .ed-note { margin-bottom: 6px; }
+.ed-pop .ed-note.ed-raw-note { margin: 2px 0 14px; }
 .ed-pop .ed-segs { margin-bottom: 12px; }
 .ed-pop .ed-toggle { margin-bottom: 4px; }
 .ed-pop-zoom { width: 320px; }

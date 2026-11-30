@@ -19,6 +19,8 @@ export interface Choice {
   loudness: boolean;
   /** The subtitles also as a .srt file beside the video. */
   srt?: boolean;
+  /** With the editing, the recording as it was captured, or both one after the other. */
+  what?: "edit" | "raw" | "both";
 }
 
 export interface Done {

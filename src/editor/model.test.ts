@@ -1,6 +1,6 @@
 /** The editor's model (`bun test`). */
 import { describe, expect, test } from "bun:test";
-import { apply3, areaOf, cardOf, filterMatrix, findPauses, IDENTITY_MATRIX, layoutSub, subWords, musicGain, musicOf, spotAt, spotsOf, tiltAngles, transAt, keyAt, keyCaps, srtOf, bounce, invert3, squareToQuad, tiltQuad, camera, clampCam, cropOf, cutAt, noteAlpha, noteOf, normalizeSpeeds, pieces, rateAt, speedOf, DEFAULT_LOOK, followCentres, frameRect, idleFade, keptRanges, lookOf, mix, normalizeCuts, outDuration, outSize, panEase, pathAt, planZooms, projectOf, rampOf, shapeAt, smoothPath, spring, styleOf, toRecording, toVideo, zoomEase, type CursorLog, type Meta, type Zoom } from "./model.ts";
+import { apply3, areaOf, cardOf, filterMatrix, findPauses, IDENTITY_MATRIX, plainProject, layoutSub, subWords, musicGain, musicOf, spotAt, spotsOf, tiltAngles, transAt, keyAt, keyCaps, srtOf, bounce, invert3, squareToQuad, tiltQuad, camera, clampCam, cropOf, cutAt, noteAlpha, noteOf, normalizeSpeeds, pieces, rateAt, speedOf, DEFAULT_LOOK, followCentres, frameRect, idleFade, keptRanges, lookOf, mix, normalizeCuts, outDuration, outSize, panEase, pathAt, planZooms, projectOf, rampOf, shapeAt, smoothPath, spring, styleOf, toRecording, toVideo, zoomEase, type CursorLog, type Meta, type Zoom } from "./model.ts";
 
 const meta: Meta = { id: "1", name: "Запись", created: 0, source: "area", w: 1920, h: 1080, fps: 60, duration_ms: 60_000, system_audio: true, mic: false };
 const log = (clicks: CursorLog["clicks"], moves: CursorLog["moves"] = []): CursorLog => ({ version: 1, w: 1920, h: 1080, moves, clicks, shapes: [[0, 0], [5000, -1], [6000, 1]], kinds: [] });
@@ -425,5 +425,19 @@ describe("the subtitles' layout", () => {
     expect(Math.abs(lines[0].length - lines[1].length)).toBeLessThanOrEqual(10);
     expect(layoutSub("первая\nвторая", m, 100)).toEqual(["первая", "вторая"]);
     expect(layoutSub("я иду в лес", m, 6).some((l) => l.endsWith(" в") || l.endsWith(`${nb}в`))).toBe(false);
+  });
+});
+
+describe("without editing", () => {
+  test("the plain project keeps the recording and its sound, drops every edit", () => {
+    const meta = { id: "x", name: "R", created: 0, source: "area", w: 1920, h: 1080, fps: 60, duration_ms: 10_000, system_audio: true, mic: true } as unknown as Meta;
+    const p = projectOf({ cuts: [{ id: 1, t0: 1, t1: 2 }], speeds: [{ id: 2, t0: 3, t1: 4, rate: 2 }], look: { bg: "live:silk", padding: 0.1, tilt: 0.5, filter: "mono", trans: "slide" }, crop: { x: 0, y: 0, w: 960, h: 540 }, volume: { system: 0.3, mic: 0.5, voice: 1 }, music: { file: "music-1.wav", volume: 0.5 } }, meta, {});
+    const q = plainProject(p);
+    expect([q.cuts.length, q.speeds.length, q.zooms.length, q.subtitles.length, q.music, q.crop, q.intro]).toEqual([0, 0, 0, 0, null, null, null]);
+    expect([q.look.padding, q.look.tilt, q.look.filter, q.look.trans, q.look.cursorSize, q.look.aspect]).toEqual([0, 0, "none", "none", 1, "auto"]);
+    expect(q.volume).toEqual({ system: 1, mic: 1, voice: 0 });
+    expect(outDuration(q.cuts, 10, q.speeds)).toBe(10);
+    // the edited project itself is left as it was
+    expect(p.cuts.length).toBe(1);
   });
 });

@@ -15,7 +15,7 @@ import { setLang, t, size as fmtSize } from "../common/i18n.ts";
 import { svg } from "../common/icons.ts";
 import { runExport, type Choice } from "./exporter.ts";
 import { background, bgUrl, call as invoke, COLORS, colorsOf, demo, fileUrl, GRADIENTS, LIVES, liveCss, MESHES, meshCss, open, prepare, type Opened } from "./load.ts";
-import { areaOf, BUILTIN_PRESETS, camera, cropOf, FILTERS, findPauses, musicGain, SUB_BASE, TILT_MODES, TRANS_KINDS, transAt, lookOf, cutAt, keptRanges, NOTE_COLORS, normalizeCuts, normalizeSpeeds, outDuration, outSize, pathAt, planZooms, rateAt, smoothPath, SPEEDS, styleOf, toRecording, toVideo, ZOOM_DEPTHS, type Area, type Aspect, type Cut, type Note, type NoteColor, type NoteKind, type Project, type Music, type Speed, type Spot, type Sub, type TransKind, type Voice, type Zoom } from "./model.ts";
+import { areaOf, BUILTIN_PRESETS, camera, cropOf, FILTERS, findPauses, musicGain, plainProject, SUB_BASE, TILT_MODES, TRANS_KINDS, transAt, lookOf, cutAt, keptRanges, NOTE_COLORS, normalizeCuts, normalizeSpeeds, outDuration, outSize, pathAt, planZooms, rateAt, smoothPath, SPEEDS, styleOf, toRecording, toVideo, ZOOM_DEPTHS, type Area, type Aspect, type Cut, type Note, type NoteColor, type NoteKind, type Project, type Music, type Speed, type Spot, type Sub, type TransKind, type Voice, type Zoom } from "./model.ts";
 import { compose, MUSIC_STYLES, type MusicStyle } from "./musicgen.ts";
 import { Renderer } from "./render.ts";
 import { cardScene, sceneAt } from "./scene.ts";
@@ -2496,6 +2496,12 @@ function buildExport(): void {
     popExport.append(el);
     return el;
   };
+  // with the editing, the recording as it was captured, or both files
+  segs(row(t("exWhat")), [["edit", t("exWhatEdit")], ["raw", t("exWhatRaw")], ["both", t("exWhatBoth")]] as Array<["edit" | "raw" | "both", string]>, () => choice.what ?? "edit", (v) => {
+    choice.what = v;
+    buildExport();
+  });
+  if ((choice.what ?? "edit") !== "edit") popExport.append($("p", "ed-note ed-raw-note", esc(t("exRawNote"))));
   segs(row(t("exFormat")), [["mp4", "MP4"], ["gif", "GIF"]] as Array<["mp4" | "gif", string]>, () => choice.format, (v) => {
     choice.format = v;
     if (v === "gif") {
@@ -2512,7 +2518,8 @@ function buildExport(): void {
   const sizes: Array<[number, string]> = choice.format === "gif" ? [[360, "360p"], [480, "480p"], [720, "720p"]] : [[720, "720p"], [1080, "1080p"], [1440, "1440p"], ...(src === 720 || src === 1080 || src === 1440 ? [] : ([[src, t("exSource")]] as Array<[number, string]>))];
   segs(row(t("exSize")), sizes, () => choice.height, (v) => (choice.height = v));
   segs(row(t("exFps")), (choice.format === "gif" ? [10, 15, 24] : [30, 60, 120]).map((f) => [f, String(f)] as [number, string]), () => choice.fps, (v) => (choice.fps = v));
-  if (choice.format === "mp4") {
+  // the sound as recorded without editing: evening it out is for the edited video
+  if (choice.format === "mp4" && choice.what !== "raw") {
     const lb = $("button", `ed-toggle${choice.loudness ? " on" : ""}`, `<span>${esc(t("exLoudness"))}</span><i></i>`) as HTMLButtonElement;
     lb.type = "button";
     lb.addEventListener("click", () => {
@@ -2521,7 +2528,7 @@ function buildExport(): void {
     });
     popExport.append(lb, $("p", "ed-note", esc(t("exLoudnessNote"))));
   }
-  if (P().subtitles.length) {
+  if (P().subtitles.length && choice.what !== "raw") {
     const sb = $("button", `ed-toggle${choice.srt ? " on" : ""}`, `<span>${esc(t("exSrt"))}</span><i></i>`) as HTMLButtonElement;
     sb.type = "button";
     sb.addEventListener("click", () => {
@@ -2558,15 +2565,48 @@ async function startExport(choice: Choice): Promise<void> {
   popExport.append(actions);
   popExport.classList.add("on");
   const started = performance.now();
-  const progress = (p: number): void => {
+  // «both»: two files one after the other, the bar over both
+  const what = choice.what ?? "edit";
+  const jobs: Array<"edit" | "raw"> = what === "both" ? ["edit", "raw"] : [what];
+  let part = 0;
+  const progress = (p0: number): void => {
+    const p = (part + p0) / jobs.length;
     popExport.querySelector<HTMLElement>(".ed-bar i")!.style.width = `${Math.round(p * 100)}%`;
     popExport.querySelector(".pct")!.textContent = `${Math.round(p * 100)}%`;
     const el = (performance.now() - started) / 1000;
     if (p > 0.03) popExport.querySelector(".left")!.textContent = t("exLeft", fmt(Math.max(0, (el / p) * (1 - p))).replace(/,\d$/, ""));
   };
   try {
-    const done = await runExport(r, o.ctx, o.info.id, choice, progress, () => cancelExport);
-    popExport.innerHTML = `<span class="micro">${esc(t("exTitle"))}</span><div class="ed-done"><b>${esc(t("exDone"))}</b><span>${esc(done.path)}</span><span>${esc(t("exLength", fmt(total).replace(/,\d$/, ""), fmtSize(done.bytes)))}</span></div>`;
+    const dones: Array<{ path: string; bytes: number; raw: boolean }> = [];
+    for (const job of jobs) {
+      if (job === "edit") dones.push({ ...(await runExport(r, o.ctx, o.info.id, choice, progress, () => cancelExport)), raw: false });
+      else {
+        // the recording as captured: its own project, a black background, the cursor unsmoothed, the sound as recorded
+        const plain = { ...plainProject(P()), name: `${P().name} (${t("exRawName")})` };
+        const ctx = { ...o.ctx, project: plain, path: smoothPath(o.ctx.log.moves, 0, o.ctx.log.clicks) };
+        r.setBackground(await background("color:black"));
+        try {
+          dones.push({ ...(await runExport(r, ctx, o.info.id, { ...choice, loudness: false, srt: false }, progress, () => cancelExport)), raw: true });
+        } finally {
+          r.setBackground(await background(P().look.bg, P().look.bgColors));
+        }
+      }
+      part += 1;
+    }
+    const done = dones[0];
+    const rawLen = fmt(dur).replace(/,\d$/, "");
+    popExport.innerHTML = `<span class="micro">${esc(t("exTitle"))}</span><div class="ed-done"><b>${esc(t("exDone"))}</b>${dones
+      .map((d) => `<span>${esc(d.path)}</span><span>${esc(t("exLength", d.raw ? rawLen : fmt(total).replace(/,\d$/, ""), fmtSize(d.bytes)))}</span>`)
+      .join("")}</div>`;
+    if (dones.length > 1) {
+      // the second file: its own «Open» and «Show»
+      const b = $("div", "ed-pop-actions");
+      const o2 = $("button", "ed-btn line", esc(t("exOpenRaw"))) as HTMLButtonElement;
+      o2.type = "button";
+      o2.addEventListener("click", () => void invoke("open_path", { path: dones[1].path }).catch((e) => say(String(e), true)));
+      b.append(o2);
+      popExport.append(b);
+    }
     const a = $("div", "ed-pop-actions");
     const openB = $("button", "ed-btn paper", esc(t("exOpen"))) as HTMLButtonElement;
     openB.type = "button";
