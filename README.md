@@ -37,9 +37,10 @@ makes no network requests.
   and shown in a corner, round or square; your voice recorded over the video in the editor; the frame
   turned in 3D (right, left, back, forward, or slowly toward the cursor); a transition at every place
   something was cut out (dissolve, push, zoom through, card, wipe; each cut can have its own); music under the
-  whole video, quieter while someone speaks, faded in and out: a file of your own or a track composed
-  right there to the video's length (twelve styles, from tech, lo-fi and house to cinematic, piano
-  and ambient; each click another take); looks saved under a name (and four that come with it); subtitles from speech on their own
+  whole video, quieter while someone speaks, faded in and out: a file of your own or one of forty
+  tracks from the music list (twenty styles, from presentation, inspiring and marimba to cinematic, epic,
+  documentary, lo-fi and house; filtered by what they are for, each heard before it goes in), composed
+  right there to the video's length; looks saved under a name (and four that come with it); subtitles from speech on their own
   timeline track (each line moved, stretched, its words corrected, split at the playhead or joined with
   the next; laid out in even lines, short words never left at a line's end, line breaks of your own
   kept), drawn into the video and saved as .srt; 16:9, 9:16, 1:1, 4:3 or as recorded. Every change

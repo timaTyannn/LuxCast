@@ -263,6 +263,8 @@ export interface Music {
   fadeOut: number;
   /** Seconds into the music where the video starts. */
   offset: number;
+  /** The music list's track it was made from (none for a file of one's own). */
+  src?: string;
 }
 
 export function musicOf(raw: unknown): Music | null {
@@ -277,6 +279,7 @@ export function musicOf(raw: unknown): Music | null {
     fadeIn: num(r.fadeIn, 1, 0, 10),
     fadeOut: num(r.fadeOut, 2.5, 0, 15),
     offset: num(r.offset, 0, 0, 36_000),
+    ...(typeof r.src === "string" && /^[\w-]{1,40}$/.test(r.src) ? { src: r.src } : {}),
   };
 }
 

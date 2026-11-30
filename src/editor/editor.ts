@@ -16,7 +16,7 @@ import { svg } from "../common/icons.ts";
 import { runExport, type Choice } from "./exporter.ts";
 import { background, bgUrl, call as invoke, COLORS, colorsOf, demo, fileUrl, GRADIENTS, LIVES, liveCss, MESHES, meshCss, open, prepare, type Opened } from "./load.ts";
 import { areaOf, BUILTIN_PRESETS, camera, cropOf, FILTERS, findPauses, musicGain, plainProject, SUB_BASE, TILT_MODES, TRANS_KINDS, transAt, lookOf, cutAt, keptRanges, NOTE_COLORS, normalizeCuts, normalizeSpeeds, outDuration, outSize, pathAt, planZooms, rateAt, smoothPath, SPEEDS, styleOf, toRecording, toVideo, ZOOM_DEPTHS, type Area, type Aspect, type Cut, type Note, type NoteColor, type NoteKind, type Project, type Music, type Speed, type Spot, type Sub, type TransKind, type Voice, type Zoom } from "./model.ts";
-import { compose, MUSIC_STYLES, type MusicStyle } from "./musicgen.ts";
+import { compose, MOODS, MUSIC_STYLES, TRACKS, type Mood } from "./musicgen.ts";
 import { Renderer } from "./render.ts";
 import { cardScene, sceneAt } from "./scene.ts";
 
@@ -92,6 +92,7 @@ const tl = $("section", "ed-tl");
 const tlInner = $("div", "ed-tl-inner");
 const popZoom = $("div", "ed-pop ed-pop-zoom");
 const popExport = $("div", "ed-pop ed-pop-export");
+const popMusic = $("div", "ed-pop ed-pop-music");
 const toast = $("div", "ed-toast");
 const cropUi = $("div", "ed-crop");
 
@@ -101,7 +102,7 @@ async function boot(): Promise<void> {
   document.body.className = "ed-body";
   stage.append(view, tag, cropUi);
   tl.append(tlInner);
-  app.append(head, stage, side, tr, tl, popZoom, popExport, toast);
+  app.append(head, stage, side, tr, tl, popZoom, popExport, popMusic, toast);
   document.body.append(app);
   if (!isTauri() && !demo) {
     stage.innerHTML = `<p class="ed-empty">LuxCast</p>`;
@@ -119,7 +120,7 @@ async function boot(): Promise<void> {
   viewCtx = r.attach(view);
   view.addEventListener("wheel", subtitlesWheel, { passive: false });
   // the demo (a plain browser) can draw any background alone, to look at them side by side
-  if (demo) Object.assign(window, { luxBgPicture: async (bg: string, w: number, h: number, t: number) => URL.createObjectURL(await r!.picture(await background(bg), w, h, t)), luxCompose: compose, luxDemo: { P: () => P(), seek: (t: number) => seek(t), paint: () => paint() } });
+  if (demo) Object.assign(window, { luxBgPicture: async (bg: string, w: number, h: number, t: number) => URL.createObjectURL(await r!.picture(await background(bg), w, h, t)), luxCompose: compose, luxTracks: TRACKS, luxDemo: { P: () => P(), seek: (t: number) => seek(t), paint: () => paint() } });
   window.addEventListener("resize", () => {
     layout();
     paint();
@@ -130,6 +131,7 @@ async function boot(): Promise<void> {
     const target = e.target as Element;
     if (popZoom.classList.contains("on") && !popZoom.contains(target) && !target.closest?.(".ed-block") && !target.closest?.(".ed-view")) closePop();
     if (popExport.classList.contains("on") && !popExport.contains(target) && !target.closest?.(".ed-export") && !exporting) popExport.classList.remove("on");
+    if (popMusic.classList.contains("on") && !popMusic.contains(target) && !target.closest?.(".ed-music-pick")) closeMusicList();
   });
   view.addEventListener("pointerdown", pickCentre);
   // the timeline: Ctrl + wheel zooms around the pointer, the wheel scrolls it when zoomed
@@ -453,17 +455,12 @@ function buildMusic(): void {
     slider(mu, t("edMusicFadeIn"), 0, 5, () => P().music!.fadeIn, set((x, v) => (x.fadeIn = v)), secs, { look: false, step: 0.1 });
     slider(mu, t("edMusicFadeOut"), 0, 8, () => P().music!.fadeOut, set((x, v) => (x.fadeOut = v)), secs, { look: false, step: 0.1 });
   }
-  // composed here: each click another take in that style
-  mu.append($("p", "ed-note", esc(t("edMusicCompose"))));
-  const chips = $("div", "ed-chips");
-  for (const s of MUSIC_STYLES) {
-    const b = $("button", "ed-chip", `<span>${esc(s[lang()])}</span>`) as HTMLButtonElement;
-    b.type = "button";
-    b.addEventListener("click", () => void composeMusic(s.id, b));
-    chips.append(b);
-  }
-  mu.append(chips);
-  const own = $("button", "ed-btn line ed-gap-top", `${svg("audio", 13)}<span>${esc(t("edMusicOwn"))}</span>`) as HTMLButtonElement;
+  // the music list (tracks composed here, as long as the video) or a file of one's own
+  const pick = $("button", `ed-btn ${m ? "line" : "paper"} ed-music-pick ed-gap-top`, `${svg("audio", 13)}<span>${esc(t("edMusicPick"))}</span>`) as HTMLButtonElement;
+  pick.type = "button";
+  pick.addEventListener("click", () => (popMusic.classList.contains("on") ? closeMusicList() : openMusicList(pick)));
+  mu.append(pick);
+  const own = $("button", "ed-btn line ed-gap-top", `${svg("plus", 13)}<span>${esc(t("edMusicOwn"))}</span>`) as HTMLButtonElement;
   own.type = "button";
   own.addEventListener("click", () => {
     if (!o) return;
@@ -477,30 +474,149 @@ function buildMusic(): void {
   });
   mu.append(own);
 }
-/** A track composed in `style` as long as the video, saved beside the recording and put under it. */
-async function composeMusic(style: MusicStyle, btn: HTMLButtonElement): Promise<void> {
+// ---------------------------------------------------------------- the music list
+
+/** The list's filter, the track heard (its player), the openings already composed (blob URLs). */
+let musicMood: Mood | "all" = "all";
+let preview: { id: string; audio: HTMLAudioElement } | null = null;
+const previews = new Map<string, string>();
+
+/** 16-bit stereo samples as a WAV file. */
+function wavOf(pcm: Int16Array): Blob {
+  const h = new DataView(new ArrayBuffer(44));
+  const w = (o2: number, s2: string): void => {
+    for (let i = 0; i < s2.length; i++) h.setUint8(o2 + i, s2.charCodeAt(i));
+  };
+  const bytes = pcm.byteLength;
+  w(0, "RIFF");
+  h.setUint32(4, 36 + bytes, true);
+  w(8, "WAVEfmt ");
+  h.setUint32(16, 16, true);
+  h.setUint16(20, 1, true);
+  h.setUint16(22, 2, true);
+  h.setUint32(24, 48_000, true);
+  h.setUint32(28, 48_000 * 4, true);
+  h.setUint16(32, 4, true);
+  h.setUint16(34, 16, true);
+  w(36, "data");
+  h.setUint32(40, bytes, true);
+  return new Blob([h.buffer, pcm.buffer as ArrayBuffer], { type: "audio/wav" });
+}
+
+function stopPreview(): void {
+  preview?.audio.pause();
+  preview = null;
+  popMusic.querySelectorAll(".ed-mplay.on").forEach((b) => {
+    b.classList.remove("on");
+    b.innerHTML = svg("play", 12);
+  });
+}
+
+function closeMusicList(): void {
+  stopPreview();
+  popMusic.classList.remove("on");
+}
+
+/** The music list: the tracks by what they are for, each heard (its first 25 s) and put under the video. */
+function openMusicList(anchor: HTMLElement): void {
   if (!o) return;
-  const id = o.info.id;
-  btn.disabled = true;
-  say(t("edMusicComposing"));
+  stopPreview();
+  popMusic.innerHTML = `<span class="micro">${esc(t("edMusicList"))}</span>`;
+  const filters = $("div", "ed-chips ed-music-filters");
+  for (const [id, label] of [["all", t("edMusicAll")], ...MOODS.map((m) => [m.id, m[lang()]])] as Array<[Mood | "all", string]>) {
+    const b = $("button", `ed-chip${musicMood === id ? " on" : ""}`, `<span>${esc(label)}</span>`) as HTMLButtonElement;
+    b.type = "button";
+    b.addEventListener("click", () => {
+      musicMood = id;
+      openMusicList(anchor);
+    });
+    filters.append(b);
+  }
+  const list = $("div", "ed-music-list");
+  for (const tr of TRACKS.filter((x) => musicMood === "all" || x.mood === musicMood)) {
+    const now = P().music?.src === tr.id;
+    const row = $("div", `ed-mrow${now ? " now" : ""}`);
+    const play = $("button", "ed-mplay", svg("play", 12)) as HTMLButtonElement;
+    play.type = "button";
+    play.title = t("edMusicListen");
+    play.addEventListener("click", () => void hearTrack(tr, play));
+    const style = MUSIC_STYLES.find((x) => x.id === tr.style)!;
+    const mood = MOODS.find((x) => x.id === tr.mood)!;
+    const txt = $("div", "ed-mtxt", `<b>${esc(tr[lang()])}</b><span>${esc(style[lang()])}, ${esc(mood[lang()].toLowerCase())}</span>`);
+    const put = $("button", `ed-btn ${now ? "line" : "paper"} ed-mput`, `<span>${esc(now ? t("edMusicNow") : t("edMusicPut"))}</span>`) as HTMLButtonElement;
+    put.type = "button";
+    put.disabled = now;
+    put.addEventListener("click", () => void putTrack(tr, put));
+    row.append(play, txt, put);
+    list.append(row);
+  }
+  popMusic.append(filters, list, $("p", "ed-note", esc(t("edMusicListNote"))));
+  // beside the side panel, level with the button
+  popMusic.classList.add("on");
+  const a = anchor.getBoundingClientRect();
+  const sr = side.getBoundingClientRect();
+  const h = popMusic.offsetHeight;
+  popMusic.style.left = `${Math.max(12, sr.left - popMusic.offsetWidth - 12)}px`;
+  popMusic.style.top = `${Math.min(innerHeight - h - 12, Math.max(12, a.top - h / 2))}px`;
+}
+
+/** A track's opening heard (composed once, kept); a second click stops it. */
+async function hearTrack(tr: (typeof TRACKS)[number], btn: HTMLButtonElement): Promise<void> {
+  if (preview?.id === tr.id) {
+    stopPreview();
+    return;
+  }
+  stopPreview();
+  if (!video.paused) video.pause();
+  btn.classList.add("on", "busy");
+  btn.innerHTML = "…";
   try {
-    const pcm = await compose(style, totalOut() + 1, Date.now() & 0x7fffffff);
-    const name = MUSIC_STYLES.find((s) => s.id === style)![lang()];
-    const c = await tauriInvoke<{ file: string; name: string; dur_ms: number }>("music_save", new Uint8Array(pcm.buffer), { headers: { "x-id": id, "x-name": encodeURIComponent(name) } });
-    useMusic(c.file, name, c.dur_ms / 1000);
-    say(t("edMusicDone"));
+    let url = previews.get(tr.id);
+    if (!url) {
+      url = URL.createObjectURL(wavOf(await compose(tr.style, 25, tr.seed)));
+      previews.set(tr.id, url);
+    }
+    if (!btn.classList.contains("on")) return;
+    const audio = new Audio(url);
+    audio.volume = 0.8;
+    audio.addEventListener("ended", stopPreview);
+    preview = { id: tr.id, audio };
+    btn.classList.remove("busy");
+    btn.innerHTML = svg("stop", 12);
+    await audio.play();
   } catch (e) {
     say(String(e), true);
-  } finally {
+    stopPreview();
+  }
+}
+
+/** A track composed as long as the video, saved beside the recording and put under it. */
+async function putTrack(tr: (typeof TRACKS)[number], btn: HTMLButtonElement): Promise<void> {
+  if (!o) return;
+  const id = o.info.id;
+  stopPreview();
+  btn.disabled = true;
+  btn.innerHTML = `<span>${esc(t("edMusicComposingShort"))}</span>`;
+  say(t("edMusicComposing"));
+  try {
+    const pcm = await compose(tr.style, totalOut() + 1, tr.seed);
+    const name = tr[lang()];
+    const c = await tauriInvoke<{ file: string; name: string; dur_ms: number }>("music_save", new Uint8Array(pcm.buffer), { headers: { "x-id": id, "x-name": encodeURIComponent(name) } });
+    useMusic(c.file, name, c.dur_ms / 1000, tr.id);
+    say(t("edMusicDone"));
+    closeMusicList();
+  } catch (e) {
+    say(String(e), true);
     btn.disabled = false;
+    btn.innerHTML = `<span>${esc(t("edMusicPut"))}</span>`;
   }
 }
 
 /** The music file put under the video, keeping the settings of the one before. */
-function useMusic(file: string, name: string, len: number): void {
+function useMusic(file: string, name: string, len: number, src?: string): void {
   snapshot();
   const was = P().music;
-  P().music = { file, name, dur: len, volume: was?.volume ?? 0.35, duck: was?.duck ?? 0.6, fadeIn: was?.fadeIn ?? 1, fadeOut: was?.fadeOut ?? 2.5, offset: 0 };
+  P().music = { file, name, dur: len, volume: was?.volume ?? 0.35, duck: was?.duck ?? 0.6, fadeIn: was?.fadeIn ?? 1, fadeOut: was?.fadeOut ?? 2.5, offset: 0, ...(src ? { src } : {}) };
   setMusic();
   buildSide();
   commit();
@@ -2651,6 +2767,7 @@ function keys(e: KeyboardEvent): void {
     if (voiceRec) void toggleVoice();
     else if (exporting) cancelExport = true;
     else if (popExport.classList.contains("on")) popExport.classList.remove("on");
+    else if (popMusic.classList.contains("on")) closeMusicList();
     else closePop();
     return;
   }
