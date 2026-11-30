@@ -228,9 +228,20 @@ fn list_open(app: &tauri::AppHandle, id: String) {
     };
     let handle = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(3));
-        let js = format!("window.__TAURI_INTERNALS__.invoke('editor_open', {{ id: {} }}).then(() => document.title = 'OPENED', (e) => document.title = 'ERR ' + e)", serde_json::json!(id));
-        let _ = main.eval(js);
+        // the call as a click makes it, once the page can make it (a cold start may take a while)
+        let js = format!(
+            "window.__TAURI_INTERNALS__ && !window.__listopen && (window.__listopen = 1, window.__TAURI_INTERNALS__.invoke('editor_open', {{ id: {} }}).then(() => document.title = 'OPENED', (e) => document.title = 'ERR ' + e))",
+            serde_json::json!(id)
+        );
+        std::thread::sleep(Duration::from_secs(2));
+        for _ in 0..20 {
+            let _ = main.eval(js.clone());
+            std::thread::sleep(Duration::from_millis(500));
+            let said = said.lock().unwrap().clone();
+            if said == "OPENED" || said.starts_with("ERR") {
+                break;
+            }
+        }
         let mut waited = None;
         for i in 0..80 {
             std::thread::sleep(Duration::from_millis(100));
