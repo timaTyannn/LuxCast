@@ -3,8 +3,8 @@
 A screen recorder for Windows with an editor. Record an area, a window or a whole screen with the PC's
 sound and your microphone; then lay the recording on a background in a rounded frame with a soft shadow,
 let the camera zoom in where you clicked, draw the cursor bigger and smoother, cut out what you do not
-need and export MP4 or GIF. LuxCast has no account, no upload, no watermark and no telemetry, and it
-makes no network requests.
+need and export MP4 or GIF. LuxCast has no account, no upload, no watermark and no telemetry. It goes
+online only to look for updates on GitHub and, for subtitles, the way you choose (see below).
 
 [Русская версия](README.ru.md)
 
@@ -96,6 +96,15 @@ Windows SmartScreen may warn about an unknown publisher, because the files are n
 Requirements: Windows 10 version 2004 or later, or Windows 11, with the WebView2 runtime (built into
 Windows 11) and a video card with DirectX 12 for the editor (WebGPU).
 
+## Updates
+
+Settings → «Check for updates» asks GitHub for the latest release
+(`api.github.com/repos/timaTyannn/LuxCast/releases/latest`, nothing sent but the request). When it is newer,
+«Update to X» downloads its portable exe, checks it against the SHA-256 GitHub gives, puts it in place of
+the running exe (an installed copy keeps its folder, shortcuts and «Apps» entry) and restarts. By default the
+check also runs quietly when the settings open; switch it off with «Check when the settings open». If the
+program's folder cannot be written, download the release by hand.
+
 ## Keys
 
 | Where | Key | What |
@@ -183,6 +192,7 @@ with `LUXCAST_HOME` pointing at a folder of their own.
 | `src/overlay/` | the picker and the plaque |
 | `src-tauri/src/stt.rs`, `denoise.rs`, `loudness.rs`, `stretch.rs` | speech to text, noise removal, −14 LUFS, speed with the pitch kept |
 | `src-tauri/src/import.rs` | «Open a video»: an MP4 made into a recording |
+| `src-tauri/src/update.rs` | updates from GitHub: check, download, SHA-256, swap |
 | `src/editor/` | the editor: `model.ts` (project, auto-zoom, camera, cursor), `render.ts` (WebGPU), `exporter.ts` |
 
 ## Credits
