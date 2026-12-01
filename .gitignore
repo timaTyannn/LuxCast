@@ -5,9 +5,6 @@ release/
 src-tauri/target/
 src-tauri/gen/
 
-# PDFium is fetched by scripts/fetch-pdfium.ps1, never committed
-vendor/
-
 # local and editor files
 *.log
 .env
