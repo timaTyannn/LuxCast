@@ -58,6 +58,9 @@ const COMMANDS: &[&str] = &[
     "export_gif_frame",
     "export_finish",
     "export_cancel",
+    "update_check",
+    "update_install",
+    "update_page",
 ];
 
 fn main() {

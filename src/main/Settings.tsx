@@ -2,11 +2,12 @@
  * The settings tab: the keys (record and stop, open the window), where they work, where videos go,
  * Windows and the language, the licences.
  */
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "../common/i18n.ts";
 import { chip, record } from "../common/keys.ts";
 import { Icon, Kc } from "../common/ui.tsx";
-import { call, type View } from "./api.ts";
+import { call, tauri, type Upd, type UpdateView, type View } from "./api.ts";
 import { Check, Label, LinkButton, Section } from "./parts.tsx";
 import { Programs } from "./Programs.tsx";
 import { Subtitles } from "./Subtitles.tsx";
@@ -152,11 +153,89 @@ export function SettingsTab(props: { view: View; show: (v: View | null) => void;
             <LinkButton onClick={() => void call("licenses_open").catch((x) => setError(String(x)))}>{t("licensesOpen")}</LinkButton>
           </AboutRow>
           <p className="mt-1 mb-0 text-[11px] leading-[16px] text-ash">{t("licensesLine")}</p>
+          <Update view={view} setError={setError} />
+          <div className="mt-2">
+            <Check checked={view.settings.update_auto} label={t("updAuto")} onChange={(v) => void change({ update_auto: v })} />
+          </div>
         </Section>
         <div className="flex-1" />
         {error ? <p className="mt-2 mb-0 text-[12px] text-signal">{error}</p> : null}
       </aside>
     </main>
+  );
+}
+
+/** The quiet look at GitHub happens once per window. */
+let autoChecked = false;
+
+/**
+ * Updates from GitHub (update.rs): «Check for updates», then «Update to X» when there is a newer release; the
+ * download's progress, then LuxCast restarts itself on the new version.
+ */
+function Update({ view, setError }: { view: View; setError: (s: string) => void }) {
+  const [upd, setUpd] = useState<Upd>({ state: "idle" });
+  const check = useCallback(async (quiet: boolean) => {
+    setUpd((u) => (quiet ? u : { state: "checking" }));
+    try {
+      const info = await call<UpdateView>("update_check");
+      setUpd({ state: info.newer ? "available" : "latest", info });
+    } catch (e) {
+      setUpd(quiet ? { state: "idle" } : { state: "error", error: String(e instanceof Error ? e.message : e) });
+    }
+  }, []);
+  const install = useCallback(async () => {
+    setUpd((u) => ("info" in u ? { state: "downloading", info: u.info, pct: 0 } : u));
+    try {
+      await call("update_install");
+      setUpd((u) => ("info" in u ? { state: "restarting", info: u.info } : u));
+    } catch (e) {
+      setUpd({ state: "error", error: String(e instanceof Error ? e.message : e) });
+    }
+  }, []);
+  useEffect(() => {
+    if (!tauri) return;
+    const off = listen<{ got: number; total: number }>("luxcast://update", (e) =>
+      setUpd((u) => ("info" in u ? { state: "downloading", info: u.info, pct: e.payload.total ? Math.floor((e.payload.got * 100) / e.payload.total) : 0 } : u)),
+    );
+    return () => void off.then((f) => f());
+  }, []);
+  useEffect(() => {
+    if (autoChecked || !view.settings.update_auto) return;
+    autoChecked = true;
+    void check(true);
+  }, [view.settings.update_auto, check]);
+  const busy = upd.state === "checking" || upd.state === "downloading" || upd.state === "restarting";
+  let line = "";
+  let tone = "text-ash";
+  if (upd.state === "idle" && view.just_updated) line = t("updDone", view.version);
+  if (upd.state === "checking") line = t("updChecking");
+  if (upd.state === "latest") line = t("updLatest");
+  if (upd.state === "available") [line, tone] = [t("updAvailable", upd.info.latest), "text-paper"];
+  if (upd.state === "downloading") line = t("updDownloading", upd.pct);
+  if (upd.state === "restarting") line = t("updRestarting");
+  if (upd.state === "error") [line, tone] = [upd.error, "text-signal"];
+  const btn = "h-8 border px-3 text-[12px] whitespace-nowrap transition-colors disabled:cursor-default";
+  return (
+    <div className="mt-3">
+      <div className="flex items-center gap-3">
+        {upd.state === "available" ? (
+          <button type="button" onClick={() => void install()} className={`${btn} border-paper bg-paper font-medium text-ink0 hover:bg-[#f6f2ec]`}>
+            {t("updInstall", upd.info.latest)}
+          </button>
+        ) : (
+          <button type="button" disabled={busy} onClick={() => void check(false)} className={`${btn} ${busy ? "border-l1 text-l2" : "border-l2 text-ash hover:border-ash hover:text-paper"}`}>
+            {t("updCheck")}
+          </button>
+        )}
+        {upd.state === "available" ? <LinkButton onClick={() => void call("update_page").catch((x) => setError(String(x)))}>{t("updNotes")}</LinkButton> : null}
+      </div>
+      <p className={`mt-1.5 mb-0 text-[12px] leading-[17px] ${line ? tone : "text-ash"}`}>{line || t("updLine")}</p>
+      {upd.state === "downloading" ? (
+        <div className="mt-1.5 h-0.5 w-full bg-l1">
+          <div className="h-full bg-paper transition-[width] duration-150" style={{ width: `${upd.pct}%` }} />
+        </div>
+      ) : null}
+    </div>
   );
 }
 

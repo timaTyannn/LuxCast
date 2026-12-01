@@ -48,6 +48,8 @@ pub struct Settings {
     /// `custom`: the service's address (…/v1) and model.
     pub stt_base_url: String,
     pub stt_api_model: String,
+    /// A quiet look for a newer release on GitHub when the window opens (update.rs).
+    pub update_auto: bool,
     /// Frames per second: 30 | 60.
     pub fps: u32,
     /// The 3-2-1 before the recording starts.
@@ -84,6 +86,7 @@ impl Default for Settings {
             stt_lang: "auto".into(),
             stt_base_url: String::new(),
             stt_api_model: String::new(),
+            update_auto: true,
             fps: 60,
             countdown: true,
             last_rect: None,

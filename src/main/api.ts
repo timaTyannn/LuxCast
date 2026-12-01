@@ -21,6 +21,8 @@ export interface Settings {
   stt_lang: "auto" | "ru" | "en";
   stt_base_url: string;
   stt_api_model: string;
+  /** A quiet look for a newer release when the settings open. */
+  update_auto: boolean;
   fps: 30 | 60 | 120;
   countdown: boolean;
   last_rect: [number, number, number, number] | null;
@@ -46,7 +48,27 @@ export interface View {
   out_path: string;
   key_record_ok: boolean | null;
   key_open_ok: boolean | null;
+  /** This run was started by an update. */
+  just_updated?: boolean;
 }
+
+/** What «Check for updates» found (update.rs). */
+export interface UpdateView {
+  current: string;
+  latest: string;
+  newer: boolean;
+  notes: string;
+  size: number;
+}
+
+/** Where the update stands in the window. */
+export type Upd =
+  | { state: "idle" }
+  | { state: "checking" }
+  | { state: "latest" | "available"; info: UpdateView }
+  | { state: "downloading"; info: UpdateView; pct: number }
+  | { state: "restarting"; info: UpdateView }
+  | { state: "error"; error: string };
 
 /** A recording in the list (`library_list`). */
 export interface Item {
@@ -117,6 +139,7 @@ let demo: View = {
     stt_lang: "auto",
     stt_base_url: "",
     stt_api_model: "",
+    update_auto: true,
     fps: 60,
     countdown: true,
     last_rect: null,

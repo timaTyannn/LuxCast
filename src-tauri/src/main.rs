@@ -35,6 +35,7 @@ mod settings;
 mod stretch;
 mod stt;
 mod tray;
+mod update;
 mod voice;
 mod win;
 
@@ -59,6 +60,14 @@ const EVENT_SHOW_SETTINGS: &str = "luxcast://show-settings";
 const EVENT_SHOW_RECORDS: &str = "luxcast://show-records";
 /// To every page: the recordings changed (a new one, a rename, a delete).
 pub const EVENT_LIBRARY: &str = "luxcast://library";
+/// To the main window: how much of an update is downloaded (`{got, total}`).
+const EVENT_UPDATE: &str = "luxcast://update";
+/// Started by an update (`--after-update`): the window says so once.
+static JUST_UPDATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The release «Check for updates» found, for «Update».
+#[derive(Default)]
+struct Updates(std::sync::Mutex<Option<update::Release>>);
 /// The licences of what LuxCast carries (the fonts, OpenScreen's ideas), made by build.rs.
 const THIRD_PARTY: &str = include_str!(concat!(env!("OUT_DIR"), "/third-party.txt"));
 
@@ -71,6 +80,9 @@ fn main() {
         return;
     }
     let quiet = args.iter().any(|a| a == "--autostart" || a == "--tray");
+    // started by an update: the copy that downloaded it must end first (it holds the single-instance lock)
+    update::wait_for_previous(&args);
+    JUST_UPDATED.store(args.iter().any(|a| a == "--after-update"), std::sync::atomic::Ordering::SeqCst);
     let Some(instance) = win::single_instance(|| {}) else {
         // the running copy opens its window
         return;
@@ -85,6 +97,7 @@ fn main() {
         .manage(store)
         .manage(Hotkeys::default())
         .manage(record::Recording::default())
+        .manage(Updates::default())
         .invoke_handler(tauri::generate_handler![
             app_view,
             app_quit,
@@ -140,6 +153,9 @@ fn main() {
             export_gif_frame,
             export_finish,
             export_cancel,
+            update_check,
+            update_install,
+            update_page,
         ])
         // the recordings' files for the pages: video and sound with ranges, pictures, the project
         .register_asynchronous_uri_scheme_protocol("luxcast", |_ctx, request, responder| {
@@ -185,6 +201,10 @@ fn main() {
                 let _ = store.put(store.get());
             }
             let s = store.get();
+            // what an earlier update left beside the exe
+            if let Ok(exe) = std::env::current_exe() {
+                update::tidy(&exe);
+            }
             tray::create(&handle)?;
             handle.state::<Hotkeys>().apply(&handle, &s);
             if s.autostart
@@ -305,6 +325,8 @@ struct View {
     /// Each key: None = not set, false = taken by another program.
     key_record_ok: Option<bool>,
     key_open_ok: Option<bool>,
+    /// This run was started by an update.
+    just_updated: bool,
 }
 
 fn view<R: Runtime>(app: &AppHandle<R>) -> View {
@@ -318,8 +340,81 @@ fn view<R: Runtime>(app: &AppHandle<R>) -> View {
         out_path: out.to_string_lossy().into_owned(),
         key_record_ok: hk.status(Action::Record),
         key_open_ok: hk.status(Action::Open),
+        just_updated: JUST_UPDATED.load(std::sync::atomic::Ordering::SeqCst),
         settings,
     }
+}
+
+/// What «Check for updates» found.
+#[derive(Serialize)]
+struct UpdateView {
+    current: String,
+    latest: String,
+    /// The latest release is a later version than this one.
+    newer: bool,
+    /// Its notes in the interface language.
+    notes: String,
+    size: u64,
+}
+
+/// «Check for updates»: the latest release on GitHub (update.rs).
+#[tauri::command]
+async fn update_check(app: AppHandle) -> Result<UpdateView, String> {
+    let found = tauri::async_runtime::spawn_blocking(update::latest).await.map_err(|e| e.to_string())?;
+    let r = found.map_err(|e| format!("{}{e}", i18n::t("GitHub не ответил: ", "GitHub did not answer: ")))?;
+    let current = app.package_info().version.to_string();
+    let view = UpdateView { newer: update::newer(&r.version, &current), latest: r.version.clone(), notes: update::notes_in(&r.notes, i18n::current() == i18n::Lang::Ru), size: r.size, current };
+    if let Ok(mut f) = app.state::<Updates>().0.lock() {
+        *f = Some(r);
+    }
+    Ok(view)
+}
+
+/// «Update»: downloads the new exe (progress to the window), checks it, puts it in this one's place, starts it
+/// and quits. Nothing changes if any step fails.
+#[tauri::command]
+async fn update_install(app: AppHandle) -> Result<(), String> {
+    let r = app.state::<Updates>().0.lock().ok().and_then(|f| f.clone()).ok_or(i18n::t("Сначала проверь обновления", "Check for updates first"))?;
+    if !update::newer(&r.version, &app.package_info().version.to_string()) {
+        return Err(i18n::t("Это уже последняя версия", "This is the latest version already").into());
+    }
+    if matches!(record::state_now(&app).state.as_str(), "rec" | "paused" | "countdown") {
+        return Err(i18n::t("Сначала останови запись", "Stop the recording first").into());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let (download, _) = update::side_paths(&exe);
+    let (handle, to, release) = (app.clone(), download.clone(), r.clone());
+    let fetched = tauri::async_runtime::spawn_blocking(move || {
+        let mut shown = u64::MAX;
+        update::download(&release, &to, |got, total| {
+            // a step per percent, not per piece
+            let pct = (got * 100).checked_div(total).unwrap_or(0);
+            if pct != shown {
+                shown = pct;
+                let _ = handle.emit_to(MAIN, EVENT_UPDATE, serde_json::json!({"got": got, "total": total}));
+            }
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let installed = fetched.and_then(|()| update::swap(&exe, &download));
+    if let Err(e) = installed {
+        let _ = std::fs::remove_file(&download);
+        log::warn!("update to {} failed: {e}", r.version);
+        return Err(format!("{}{e}", i18n::t("Не обновилось: ", "Not updated: ")));
+    }
+    update::mark_installed_version(&exe, &r.version);
+    log::info!("updated to {}, starting it", r.version);
+    std::process::Command::new(&exe).arg("--after-update").arg(std::process::id().to_string()).spawn().map_err(|e| e.to_string())?;
+    app.exit(0);
+    Ok(())
+}
+
+/// «What's new»: the release page on GitHub.
+#[tauri::command]
+fn update_page(app: AppHandle) -> Result<(), String> {
+    let page = app.state::<Updates>().0.lock().ok().and_then(|f| f.as_ref().map(|r| r.page.clone())).filter(|p| !p.is_empty());
+    win::open_path(Path::new(&page.unwrap_or_else(|| format!("https://github.com/{}/releases", update::REPO))))
 }
 
 /// Saves the new settings and applies what changed: the keys, the Run key, the language, the programs.
@@ -1109,5 +1204,27 @@ mod tests {
     fn the_licences_are_inside() {
         assert!(THIRD_PARTY.contains("SIL OPEN FONT LICENSE"), "the fonts' licence");
         assert!(THIRD_PARTY.contains("OpenScreen"), "OpenScreen's notice");
+    }
+
+    /// A command missing from build.rs is refused at run time («not allowed by ACL»), which no other test sees
+    /// (they call the functions directly): every command must be declared and granted to some window.
+    #[test]
+    fn every_command_is_declared_and_granted() {
+        let main = include_str!("main.rs");
+        let start = main.find("generate_handler![").unwrap() + "generate_handler![".len();
+        let handlers: Vec<&str> = main[start..start + main[start..].find(']').unwrap()].split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+        let build = include_str!("../build.rs");
+        // `selftest_report` belongs to the hidden selftest app's own handler (selftest.rs)
+        let declared: Vec<&str> = build.split('"').skip(1).step_by(2).filter(|s| !s.is_empty() && *s != "selftest_report" && s.chars().all(|c| c.is_ascii_lowercase() || c == '_')).collect();
+        let mut a = handlers.clone();
+        let mut b = declared.clone();
+        a.sort();
+        b.sort();
+        assert_eq!(a, b, "generate_handler! and build.rs list the same commands");
+        let caps = [include_str!("../capabilities/main.json"), include_str!("../capabilities/editor.json"), include_str!("../capabilities/overlay.json")].concat();
+        for c in handlers {
+            let permission = format!("\"allow-{}\"", c.replace('_', "-"));
+            assert!(caps.contains(&permission), "{c} is granted to no window ({permission})");
+        }
     }
 }
