@@ -3,10 +3,23 @@
 A screen recorder for Windows with an editor. Record an area, a window or a whole screen with the PC's
 sound and your microphone; then lay the recording on a background in a rounded frame with a soft shadow,
 let the camera zoom in where you clicked, draw the cursor bigger and smoother, cut out what you do not
-need and export MP4 or GIF. LuxCast has no account, no upload, no watermark and no telemetry. It goes
-online only to look for updates on GitHub and, for subtitles, the way you choose (see below).
+need, add subtitles and music, and export MP4 or GIF. LuxCast has no account, no upload, no watermark
+and no telemetry. It goes online only to look for updates on GitHub and, for subtitles, the way you
+choose (see below).
 
-[Русская версия](README.ru.md)
+Version 0.7.4, for Windows 10 and 11. [Русская версия](README.ru.md)
+
+![The editor: a recording on a live background with a frame and a shadow; under it the timeline with two zooms, a 2× piece, an arrow, a spotlight and four subtitle lines](docs/screenshots/en/editor.png)
+
+<table>
+<tr><td width="50%"><img src="docs/screenshots/en/picker.png" alt="The picker over the screen: an area with its size, the panel with Area, Window, Screen and the sound"></td><td width="50%"><img src="docs/screenshots/en/recording.png" alt="A recording going: four corners round the area and the plaque at the top with the time, pause and Stop"></td></tr>
+<tr><td>Pick an area, a window or the whole screen, with the PC's sound and the microphone.</td><td>While it records: four corners and a plaque at the top. Neither gets into the video.</td></tr>
+<tr><td width="50%"><img src="docs/screenshots/en/subtitles.png" alt="Subtitles in the editor: the lines on their own track, one open to correct, split or join"></td><td width="50%"><img src="docs/screenshots/en/export.png" alt="Export: edited, unedited or both, MP4 or GIF, size, frames a second, loudness, .srt"></td></tr>
+<tr><td>Subtitles from speech on their own track, each line corrected, split or joined.</td><td>Export the edited video, the recording as captured, or both; MP4 or GIF.</td></tr>
+</table>
+
+The recording in these pictures is the window of [LuxMorph](https://github.com/timaTyannn/LuxMorph), LuxCast's
+sibling, with its demo files.
 
 ## What it does
 
@@ -118,8 +131,10 @@ program's folder cannot be written, download the release by hand.
 | the editor | `←` `→` (`Shift`: a second) | a frame back, forward |
 | the editor | `Z`, `X` | a zoom here, cut a second out here |
 | the editor | `S`, `N`, `V` | a 2× speed here, a note here, record your voice |
+| the editor | `P` | a spotlight around the cursor here |
+| the editor | `Home`, `End` | to the start, to the end |
 | the editor | `Ctrl` + wheel | zoom the timeline |
-| the editor | `Del` | remove the chosen zoom or cut |
+| the editor | `Del` | remove the chosen piece (a zoom, a cut, a note, a subtitle…) |
 | the editor | `Ctrl+Z`, `Ctrl+Y` | undo, redo |
 | the editor | `Ctrl+E` | export |
 
